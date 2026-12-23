@@ -1,0 +1,23 @@
+{
+  "source": "Anthropic first-party API list prices (claude-api skill model table, cached 2026-11-03). cache_creation = 5-minute cache write (1.25x input); cache_creation_1h = 1-hour cache write (2x input); cache_read as published per model, else 0.1x input. Standard speed, prompts within the base price tier.",
+  "unit": "USD per million tokens",
+  "as_of": "2026-11-03",
+  "match": "longest key that is a whole-segment prefix of the model id (claude-opus-5-5 matches claude-opus-5-5 and claude-opus-5-5-<anything>); a family key (claude-opus) prices any later model of that family; a bare alias (opus, sonnet, haiku) is read as claude-<alias>",
+  "models": {
+    "claude-fable-5-2":  {"input": 8.0,  "output": 40.0, "cache_read": 0.20, "cache_creation": 10.0,  "cache_creation_1h": 16.0},
+    "claude-fable-5-1":  {"input": 10.0, "output": 50.0, "cache_read": 1.00, "cache_creation": 12.5,  "cache_creation_1h": 20.0},
+    "claude-fable-5":    {"input": 10.0, "output": 50.0, "cache_read": 1.00, "cache_creation": 12.5,  "cache_creation_1h": 20.0},
+    "claude-fable":      {"input": 8.0,  "output": 40.0, "cache_read": 0.20, "cache_creation": 10.0,  "cache_creation_1h": 16.0},
+    "claude-opus-5-5":   {"input": 4.0,  "output": 20.0, "cache_read": 0.20, "cache_creation": 5.0,   "cache_creation_1h": 8.0},
+    "claude-opus-5":     {"input": 5.0,  "output": 25.0, "cache_read": 0.50, "cache_creation": 6.25,  "cache_creation_1h": 10.0},
+    "claude-opus-4":     {"input": 5.0,  "output": 25.0, "cache_read": 0.50, "cache_creation": 6.25,  "cache_creation_1h": 10.0},
+    "claude-opus":       {"input": 4.0,  "output": 20.0, "cache_read": 0.20, "cache_creation": 5.0,   "cache_creation_1h": 8.0},
+    "claude-sonnet-5-5": {"input": 2.0,  "output": 10.0, "cache_read": 0.10, "cache_creation": 2.5,   "cache_creation_1h": 4.0},
+    "claude-sonnet-5":   {"input": 2.0,  "output": 10.0, "cache_read": 0.20, "cache_creation": 2.5,   "cache_creation_1h": 4.0},
+    "claude-sonnet-4-6": {"input": 3.0,  "output": 15.0, "cache_read": 0.30, "cache_creation": 3.75,  "cache_creation_1h": 6.0},
+    "claude-sonnet":     {"input": 2.0,  "output": 10.0, "cache_read": 0.10, "cache_creation": 2.5,   "cache_creation_1h": 4.0},
+    "claude-haiku-5-5":  {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_creation": 0.125, "cache_creation_1h": 0.20},
+    "claude-haiku-4-5":  {"input": 1.0,  "output": 5.0,  "cache_read": 0.10, "cache_creation": 1.25,  "cache_creation_1h": 2.0},
+    "claude-haiku":      {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_creation": 0.125, "cache_creation_1h": 0.20}
+  }
+}

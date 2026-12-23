@@ -1,0 +1,12 @@
+{
+  "_comment": "Tools and platforms that are never identity Entities when the graph has none for them. Checked AFTER the alias table (packs/alias-table.json), so a graph with a real Entity for (say) Razorpay still resolves it. Knowledge-Base edits live in <kb>/_state/identity-nonentities.json as {\"add\": [...], \"remove\": [...]}. Copied from wiki-pipeline's list at 5d24a39.",
+  "tools": [
+    "shopify", "razorpay", "stripe", "paypal", "paytm", "phonepe", "uber eats", "uber", "swiggy", "zomato",
+    "zoom", "slack", "google meet", "microsoft teams", "teams", "whatsapp", "telegram", "skype",
+    "gmail", "google drive", "google docs", "google sheets", "google calendar", "outlook", "dropbox",
+    "notion", "jira", "confluence", "trello", "asana", "github", "gitlab", "bitbucket", "figma", "canva",
+    "zapier", "calendly", "typeform", "mailchimp", "linkedin", "facebook", "instagram", "twitter", "youtube",
+    "google analytics", "google ads", "meta ads", "chatgpt", "openai", "claude", "gemini", "woocommerce",
+    "wordpress", "aws", "amazon web services", "azure", "microsoft azure", "gcp", "google cloud"
+  ]
+}
