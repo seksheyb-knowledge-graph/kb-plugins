@@ -16,19 +16,17 @@ and it holds at least --min-user-turns operator turns. The default of 2 leaves
 out worker sessions, which get one prompt and run to the end. Each skipped
 session is listed with the reason, so nothing is dropped silently.
 
-The scope file (--scope, default <out>/scope.json) says which folders are work:
+The scope file (--scope, default <out>/scope.json) lists what to leave out:
 
-    {"work": ["~/dev/client-a"], "skip": ["~/dev/client-a/personal"]}
+    {"skip": ["~/some/personal-folder"]}
 
-An entry covers the folder and everything below it, or is one session id. Skip
-wins over work. A session is captured when it used a work folder and no other
-folder, apart from neutral ones: the home folder itself, ~/.claude and temporary
-folders. Those say nothing about the subject, so they neither add nor block, unless
-they are on a list. A session that used only neutral folders is unlisted.
-A session on the skip list leaves only its id in the report. A session in any
-other folder is "unlisted": the report names it and nothing of its content is
-saved. It is held, and captured by the first sweep after its folder is listed as
-work. With no scope file, every session is unlisted.
+An entry covers the folder and everything below it, or is one session id. Every
+other session is captured, so a new personal folder is captured until it is on the
+list. A session that used a skipped folder at any point is left out whole, and the
+report holds only its id. The file must exist, with an empty list when there is
+nothing to leave out: without it the sweep refuses to run, so a lost file cannot
+let personal sessions through. The list is the operator's own and is never kept in
+this plugin.
 
 Passwords, keys and card numbers are taken out by redact.py before a note is
 written. That works by pattern, so the operator still reviews each note.
@@ -37,7 +35,7 @@ written. That works by pattern, so the operator still reviews each note.
                               [--scope FILE] [--projects-root DIR]... [--dry-run]
 
 Layout: <out>/<host>/<session note>.md, <out>/<host>/sweep-state.json and
-<out>/<host>/last-sweep.json (captured, unlisted, skipped, failed). The state moves
+<out>/<host>/last-sweep.json (captured, skipped, failed). The state moves
 forward only when no session failed. Stdlib only.
 
 Exit codes: 0 swept (also when nothing was new) | 1 a session failed | 2 refused.
@@ -49,7 +47,6 @@ import os
 import re
 import socket
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -97,17 +94,17 @@ def real(folder):
 
 
 def load_scope(path):
-    """{"work": [...], "skip": [...]}. Raises ValueError when it is not that."""
-    if not path.is_file():
-        return {"work": [], "skip": []}
+    """The skip list. Raises ValueError when the file does not hold one."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or set(data) - {"work", "skip"}:
-        raise ValueError('expected an object with only "work" and "skip"')
-    scope = {k: data.get(k, []) for k in ("work", "skip")}
-    for entries in scope.values():
-        if not isinstance(entries, list) or not all(isinstance(e, str) and e.strip() for e in entries):
-            raise ValueError('"work" and "skip" must be lists of folders or session ids')
-    return scope
+    if not isinstance(data, dict) or set(data) != {"skip"}:
+        raise ValueError('expected {"skip": [...]} and nothing else')
+    skip = data["skip"]
+    if not isinstance(skip, list) or not all(isinstance(e, str) and e.strip() for e in skip):
+        raise ValueError('"skip" must be a list of folders or session ids')
+    bad = [e for e in skip if "/" in e and not e.startswith(("/", "~"))]
+    if bad:
+        raise ValueError(f"a folder must start with / or ~: {bad[0]}")
+    return skip
 
 
 def listed(entries, folder, session_id):
@@ -120,13 +117,6 @@ def listed(entries, folder, session_id):
             if (real(folder) + "/").startswith(top + "/"):
                 return True
     return False
-
-
-def neutral(folder):
-    """The home folder itself (not what is in it), ~/.claude or a temporary folder."""
-    f = real(folder)
-    tops = [real(t).rstrip("/") for t in ("~/.claude", "/tmp", "/var/folders", tempfile.gettempdir())]
-    return f == real("~") or any((f + "/").startswith(t + "/") for t in tops)
 
 
 def session_folders(path):
@@ -142,19 +132,6 @@ def session_folders(path):
         return [f for f in chosen if isinstance(f, str)] if isinstance(chosen, list) else []
     return list(dict.fromkeys(d["cwd"] for d in s2m.load_entries(path)
                               if isinstance(d, dict) and isinstance(d.get("cwd"), str)))
-
-
-def scope_of(scope, folders, session_id):
-    """(work | skip | unlisted, the folders that are on no list)."""
-    if any(listed(scope["skip"], f, session_id) for f in folders or [None]):
-        return "skip", []
-    others = [f for f in folders if not listed(scope["work"], f, session_id)]
-    unknown = [f for f in others if not neutral(f)]
-    if unknown:
-        return "unlisted", unknown
-    if len(others) < len(folders) or listed(scope["work"], None, session_id):
-        return "work", []
-    return "unlisted", others
 
 
 def clean_session(parsed):
@@ -185,20 +162,18 @@ def clean_session(parsed):
     return count
 
 
-def sweep(out, since, now, scope, min_user_turns=2, held=(), extra_roots=(), dry_run=False):
-    """Render every work session with operator activity in (since, now], or held
-    from an earlier sweep because its folder was unlisted, into `out`."""
-    captured, unlisted, skipped, failed = [], [], [], []
+def sweep(out, since, now, skip, min_user_turns=2, extra_roots=(), dry_run=False):
+    """Render every session with operator activity in (since, now] that used no
+    folder on the skip list into `out`."""
+    captured, skipped, failed = [], [], []
     for path, mtime in s2m.find_sessions(os.getcwd(), any_cwd=True, extra_roots=list(extra_roots)):
-        waiting = path.stem in held
-        if mtime <= since.timestamp() and not waiting:
+        if mtime <= since.timestamp():
             continue
         # Only the id, until the session is known not to be personal.
         row = {"session_id": path.stem}
         try:
             folders = session_folders(path)
-            where, unknown = scope_of(scope, folders, path.stem)
-            if where == "skip":
+            if any(listed(skip, f, path.stem) for f in folders or [None]):
                 skipped.append({**row, "reason": "on the skip list"})
                 continue
             parsed = s2m.parse_session(path)
@@ -206,17 +181,13 @@ def sweep(out, since, now, scope, min_user_turns=2, held=(), extra_roots=(), dry
             times = [ts for ts in (parse_ts(t["ts"]) for t in user) if ts]
             # A structured answer is operator activity too, but not a prose turn.
             times += [ts for ts in (parse_ts(d["ts"]) for d in parsed["decisions"]) if ts]
-            if not times or (max(times) <= since and not waiting):
+            if not times or max(times) <= since:
                 skipped.append({**row, "reason": "no operator activity since the last sweep"})
                 continue
             if len(user) + parsed["decisions_structured"] < min_user_turns:
                 skipped.append({**row, "reason": f"fewer than {min_user_turns} operator turns"})
                 continue
             title = redact(s2m.desktop_session_title(path))[0]
-            if where == "unlisted":
-                # The title only when there is no folder to name it by.
-                unlisted.append({**row, "folders": unknown} if unknown else {**row, "folders": [], "title": title})
-                continue
             removed = clean_session(parsed)
             name = s2m.out_filename(parsed, title)
             note = s2m.render(parsed, name, "", s2m.USER_CAP, s2m.ASSISTANT_CAP, title)
@@ -229,7 +200,7 @@ def sweep(out, since, now, scope, min_user_turns=2, held=(), extra_roots=(), dry
         except Exception as exc:  # one bad transcript must not stop the sweep
             failed.append({**row, "reason": type(exc).__name__})
     return {"since": since.isoformat(), "until": now.isoformat(), "captured": captured,
-            "unlisted": unlisted, "skipped": skipped, "failed": failed}
+            "skipped": skipped, "failed": failed}
 
 
 def main(argv=None):
@@ -238,7 +209,7 @@ def main(argv=None):
     ap.add_argument("--since", help="ISO time; default: the last sweep, else --hours ago")
     ap.add_argument("--hours", type=float, default=24, help="first-run window (default 24)")
     ap.add_argument("--min-user-turns", type=int, default=2)
-    ap.add_argument("--scope", help="JSON file of work and skip folders (default <out>/scope.json)")
+    ap.add_argument("--scope", help="JSON file with the skip list (default <out>/scope.json)")
     ap.add_argument("--projects-root", action="append", default=[], help="repeatable; as in sessions_to_md.py")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
@@ -253,18 +224,15 @@ def main(argv=None):
     now = datetime.datetime.now(UTC)
     scope_file = Path(args.scope).expanduser() if args.scope else root / "scope.json"
     try:
-        if args.scope and not scope_file.is_file():
-            raise ValueError("no such file")
-        scope = load_scope(scope_file)
+        skip = load_scope(scope_file)
     except (OSError, ValueError) as exc:
         print(f"Refused: the scope file {scope_file} is unusable: {exc}", file=sys.stderr)
         return 2
 
-    since, held = None, []
+    since = None
     if (out / STATE).is_file():
         try:
-            state = json.loads((out / STATE).read_text(encoding="utf-8"))
-            since, held = parse_ts(state["last_sweep"]), list(state.get("unlisted", []))
+            since = parse_ts(json.loads((out / STATE).read_text(encoding="utf-8"))["last_sweep"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             since = None
         if since is None and not args.since:
@@ -277,16 +245,14 @@ def main(argv=None):
             return 2
     since = since or now - datetime.timedelta(hours=args.hours)
 
-    report = sweep(out, since, now, scope, args.min_user_turns, held, args.projects_root, args.dry_run)
+    report = sweep(out, since, now, skip, args.min_user_turns, args.projects_root, args.dry_run)
     if not args.dry_run:
         write_atomic(out / REPORT, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         if not report["failed"]:
-            write_atomic(out / STATE, json.dumps({
-                "last_sweep": now.isoformat(),
-                "unlisted": [r["session_id"] for r in report["unlisted"]]}) + "\n")
+            write_atomic(out / STATE, json.dumps({"last_sweep": now.isoformat()}) + "\n")
     print("SESSION_SWEEP_JSON: " + json.dumps({
         "out": str(out), "dry_run": args.dry_run,
-        **{k: len(report[k]) for k in ("captured", "unlisted", "skipped", "failed")}}))
+        **{k: len(report[k]) for k in ("captured", "skipped", "failed")}}))
     return 1 if report["failed"] else 0
 
 
