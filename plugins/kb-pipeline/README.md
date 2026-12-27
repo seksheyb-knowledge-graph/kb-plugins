@@ -96,7 +96,7 @@ Nothing about a particular graph is built into the plugin. Libraries and audienc
 
 ### Raw root
 
-The raw root is the folder holding the raw notes, one sub-folder per library (`<raw root>/<library>/…`). kb-extract and kb-capture write there, kb-ingest scans it, and other plugins' producers (daily-ops's mail, chat and meeting syncs) write there too. Every component finds it with `scripts/kb_paths.py`, first that is set:
+The raw root is the folder holding the raw notes, one sub-folder per library (`<raw root>/<library>/…`). kb-extract and kb-capture write there (`scripts/sessions_sweep.py`, the nightly sweep of all sessions, does not: it writes to a staging folder for approval), kb-ingest scans it, and other plugins' producers (daily-ops's mail, chat and meeting syncs) write there too. Every component finds it with `scripts/kb_paths.py`, first that is set:
 
 1. env `KB_RAW_ROOT`, an absolute path;
 2. the Knowledge Base root's `kb/_raw`: `<KBGRAPH_KB_ROOT>/kb/_raw` (or `<kb>/_raw` for a script given `--kb`), today's layout;
