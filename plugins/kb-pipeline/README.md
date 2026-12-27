@@ -30,6 +30,7 @@ sources ──kb-extract / kb-capture──▶ kb/_raw/<library>/*.md
 | kb-doctor | One-table health probe |
 | kb-extract | Tika and local transcription into the raw tree |
 | kb-capture | Captures the current session as one raw note |
+| kb-inbox | Adds links, files or notes pasted in chat to the one Notion Knowledge Inbox, labelled Work or Personal, where they wait to be read and ingested |
 | kb-ingest | Incremental ingest of raw notes into the graph |
 | kb-query | Read-only provenance-cited Q&A |
 | kb-edit | Create, update, retire, delete atoms, edges, stages, entities |
@@ -48,6 +49,7 @@ Skill names carry no model or effort; each skill has a wrapper command that sets
 | `/kb-doctor-haiku-low` | kb-doctor | Haiku / low |
 | `/kb-extract-haiku-low` | kb-extract | Haiku / low |
 | `/kb-capture-haiku-low` | kb-capture | Haiku / low |
+| `/kb-inbox-haiku-low` | kb-inbox | Haiku / low |
 | `/kb-query-sonnet-low` | kb-query | Sonnet / low |
 | `/kb-edit-sonnet-medium` | kb-edit | Sonnet / medium |
 | `/kb-ingest-opus-medium` | kb-ingest | Opus / medium |

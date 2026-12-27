@@ -172,6 +172,7 @@ The slicer reports a drift check result by calling `kbapi.manifest_drift()`; a d
 | kb-doctor | `kb-doctor-haiku-low` | One table: config, Neo4j, MCP reachable per audience, cutover state (information only), last batch per kind, last backup, manifest drift per library, raw root and raw counts per library, unfinished work dirs | No (creates the config only on approval) |
 | kb-extract | `kb-extract-haiku-low` | `tika_to_md.py --vault <kb>` with pairs whose output dirs are `_raw/<library>/…`, then `kb_register.py` for new and changed notes | Raw files; Documents via one batch |
 | kb-capture | `kb-capture-haiku-low` | `sessions_to_md.py --vault <kb> --out-root "_raw/my/Cowork Sessions"`, then `kb_register.py` | Raw file; Document |
+| kb-inbox | `kb-inbox-haiku-low` | Adds one row per link, file or note to the Notion Knowledge Inbox, labelled Work or Personal, found by title or by the operator's link; no script, no kb dir | Notion rows only |
 | kb-ingest | `kb-ingest-opus-medium` | §8 | Via batches only |
 | kb-query | `kb-query-sonnet-low` | Reads atlas directly (search → read by section → role-ordered hops → cite; retrieval protocol), `--audience`, `--libraries`; formats open-items, task-report, brief | No |
 | kb-edit | `kb-edit-sonnet-medium` | Plan an op list from the request, show `kb_diff.py` output, get approval and a reason, run one batch, report the new revisions | Via batches only |

@@ -1,6 +1,6 @@
 ---
 description: "Standing session that rules, one at a time, on relations ingest proposed with no declared edge type."
-argument-hint: [--kb <dir>] [--max-creates N]
+argument-hint: "[--kb <dir>] [--max-creates N]"
 model: opus
 effort: medium
 ---
