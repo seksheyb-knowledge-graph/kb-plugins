@@ -79,7 +79,7 @@ manifest's ``enums`` or a per-category enum field on a category it is not define
 (``bad_enum``; ``decay``/``teachable`` there warn), and a ``sources`` entry the manifest's
 ``sources_rule`` refuses (``bad_source``), and a ``create_atom`` missing or leaving empty a field
 the manifest's ``required_fields`` / ``category_extras.<cat>.required_fields`` names
-(``missing_required_field``; write-layer-owned fields are skipped). Local, every contract: an edit / remediate /
+(``missing_required_field``; write-layer-owned fields and ``category`` are skipped). Local, every contract: an edit / remediate /
 resolve file may leave out every envelope key but ``library``, ``reason`` and ``ops``
 (``with_envelope_defaults``); ``remove_edge`` / ``update_edge`` take the edge ``id``
 (``edge_id`` accepted) and never ``from``/``to`` (``edge_by_id``); retire last: an edge op
@@ -1824,16 +1824,18 @@ def check_field_values(ops, manifest, ctx, viol, warn):
                     viol.append(_w("bad_source", f"{name}: source {src!r} {msg}", i))
 
 
-# Fields the write layer fills or owns: never required of an author's ``create_atom``.
-WRITE_OWNED_FIELDS = ("uid", "origin", "rev", "libraries", "cited_libraries", "mixed", "retired",
-                      "created_at", "updated_at", "expires_on")
+# Contract ``required_fields`` that are never looked for in an author's ``create_atom``
+# ``fields``: what the write layer fills or owns, and ``category``, which is the op's own
+# argument (``NEVER_FIELDS`` refuses it inside ``fields``).
+NOT_REQUIRED_IN_FIELDS = WRITE_LAYER_FIELDS + ("category",)
 
 
 def check_required_fields(ops, manifest, viol):
     """Required-field parity: a ``create_atom`` whose ``fields`` lack a field the manifest's
     ``required_fields`` (plus ``category_extras.<category>.required_fields``) names is refused
     by the write layer at validate (``required-field: <name>``); caught here per file. A field
-    counts as present when it is not None, "", [] or {} (``0`` and ``False`` are values). Only
+    counts as present when it is not None, "", [] or {} (``0`` and ``False`` are values);
+    ``NOT_REQUIRED_IN_FIELDS`` are skipped. Only
     ``create_atom`` is checked, and nothing when the served manifest carries no
     ``required_fields``."""
     m = manifest if isinstance(manifest, dict) else {}
@@ -1849,7 +1851,7 @@ def check_required_fields(ops, manifest, viol):
         extra = extras.get(cat) if isinstance(extras.get(cat), dict) else {}
         need = list(dict.fromkeys(list(base) + list(extra.get("required_fields") or [])))
         for fld in need:
-            if fld in WRITE_OWNED_FIELDS:
+            if fld in NOT_REQUIRED_IN_FIELDS:
                 continue
             val = f.get(fld)
             if val is None or val == "" or val == [] or val == {}:
