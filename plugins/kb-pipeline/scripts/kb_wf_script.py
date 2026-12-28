@@ -106,6 +106,8 @@ REFS = PLUGIN_DIR / "skills" / "kb-ingest" / "references"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import kb_review  # noqa: E402
+import kb_word_check  # noqa: E402
 import kblib  # noqa: E402
 import kb_tuning  # noqa: E402
 import kb_paths  # noqa: E402
@@ -769,6 +771,7 @@ def gate_args(a, kb):
     atoms = []
     amap = _load(work / "atom-map.json")
     vwarn = validate_warnings(work, amap)
+    record = kblib.read_json(work / "batch.json") or {}
     cache = {}
     no_ops = []
     for r in amap:
@@ -784,6 +787,8 @@ def gate_args(a, kb):
             if v.is_file() else set()
         excl = ((tri.get(i) or {}).get("triage") or {}).get("excluded_classes") or []
         own = cache.setdefault(i, _item_ops(work, i))
+        gaps = kb_word_check.omissions(own, r["refs_or_uids"], it.get("doc_id"),
+                                       it.get("abs_path") or _abs(kb, it["raw_path"]), kb)
         for u in r.get("refs_or_uids") or []:
             row = {"item": i, "refOrUid": u, "opsPath": str(work / "staging" / f"{i}.ops.json"),
                    "rawPath": it["raw_path"],
@@ -791,6 +796,13 @@ def gate_args(a, kb):
                    "library": it["library"], "packPath": _abs(kb, it.get("pack_path")),
                    "excerptPath": excerpt_for(run, it["library"], it.get("family"), i),
                    "validateWarnings": vwarn.get((i, u), [])}
+            if gaps.get(u):
+                row["omissions"] = gaps[u]
+            near = kb_review.near_duplicates(record, u)
+            if near:
+                row["nearDuplicates"] = [{"refs": [x for x in n["refs"] if x != u],
+                                          "names": n.get("names"), "against": n.get("against")}
+                                         for n in near]
             if u in props:
                 row["stateProposal"] = True
             if excl:
@@ -816,6 +828,7 @@ def gate_args(a, kb):
 
 # ------------------------------------------------------------------- save (#60)
 
+OMITTED = "omitted-wording"
 SAVE_FILES = {"triage": "triaged.json", "identity": "identity-results.json",
               "gate": "gatekeeper.json"}
 # the list each stage's return holds, and the keys kept beside it
@@ -980,6 +993,21 @@ def _keep_carried(work, out, rows):
     return rows + kept, [_row_id("triage", r, 0) for r in kept]
 
 
+def omission_findings(verdict):
+    """A verdict whose ``must-fix`` omissions are block findings too, so that the fix round
+    and Checkpoint 2, which read findings, see them."""
+    must = [o for o in verdict.get("omissions") or [] if o.get("ruling") == "must-fix"]
+    if not must:
+        return verdict
+    findings = list(verdict.get("findings") or [])
+    told = " ".join(str(f.get("evidence")) for f in findings if f.get("check") == OMITTED)
+    findings += [{"check": OMITTED, "severity": "block",
+                  "evidence": f"{o.get('id')}: {o.get('note') or 'wording of the source clause is missing'}",
+                  "suggestion": "Restore the missing wording from the source clause."}
+                 for o in must if str(o.get("id")) not in told]
+    return dict(verdict, verdict="flag", findings=findings)
+
+
 def save(a):
     """``(exit, summary extra)`` for ``save <stage> --work W --from F [--out O]``."""
     if not Path(a.work).is_dir():
@@ -1020,8 +1048,12 @@ def save(a):
         rows, kept = _keep_carried(Path(a.work), out, rows)
         if kept:
             res["carried_kept"] = kept
+    if a.stage == "gate":
+        rows = [omission_findings(r) for r in rows]
     kblib.write_json(out, dict({SAVE_LIST[a.stage]: rows}, **extra))
     res["written"] = True
+    if a.stage == "gate":
+        res["review_recorded"] = kb_review.record(Path(a.work), rows)
     return kblib.EXIT_OK, res
 
 
@@ -1111,6 +1143,10 @@ def main(argv=None):
                 summary["link_only"] = sum(1 for r in data["atoms"] if r.get("linkOnly"))
                 summary["link_only_no_sibling"] = sum(1 for r in data["atoms"]
                                                       if r.get("linkOnly") and not r.get("siblingOpsPaths"))
+                try:
+                    summary["review_snapshot"] = bool(kb_review.snapshot(work, data["atoms"]))
+                except kb_review.Stop as e:
+                    raise Missing(str(e)) from e
             if a.cmd == "triage":
                 summary["triage_packing"] = data.pop("packStats", {})
             wf = work / "wf"

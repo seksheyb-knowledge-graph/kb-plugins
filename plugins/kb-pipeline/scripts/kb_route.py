@@ -114,6 +114,7 @@ import kb_author_groups  # noqa: E402
 import kb_identity_prepass  # noqa: E402
 import kb_wf_script  # noqa: E402
 import kb_lanes  # noqa: E402
+import kb_review  # noqa: E402
 import kb_tuning  # noqa: E402
 
 DROP_ROUTES = ("drop", "noise", "vanished")
@@ -234,21 +235,35 @@ def _rebuild(work, a, run=None):
     return old, new, {it["id"]: it for it in items}
 
 
-def _patch_groups(work, by_id, gone=(), added=()):
+def _groups_of(work, ids):
+    """The author groups of ``work`` cut down to ``ids``: same gid, same member order."""
+    out = []
+    for g in _load_or(Path(work) / "groups.json", {}).get("groups") or []:
+        mem = [m for m in g.get("members") or [] if m["id"] in set(ids)]
+        if mem:
+            out.append(dict(g, items=[m["id"] for m in mem], members=mem))
+    return out
+
+
+def _patch_groups(work, by_id, gone=(), added=(), carried=()):
     """groups.json is never regenerated: ``gone`` items leave their groups (an emptied
     group is removed), ``added`` items get new groups appended (kb_author_groups rules
-    over them alone, gids continuing), every remaining member is refreshed."""
+    over them alone, gids continuing), every remaining member is refreshed. ``carried``:
+    group rows of another sub-batch to take over as they are (a size split: the files were
+    written in that member order, and their rev chains hold only inside those groups)."""
     gp = Path(work) / "groups.json"
     fresh = not gp.is_file()
     groups = {"groups": [], "deferred": [], "stats": {}} if fresh else kb_wf_script._load(gp)
     gone = set(gone)
     kept = []
-    for g in groups.get("groups") or []:
+    for g in (groups.get("groups") or []) + list(carried):
         mem = [by_id.get(m["id"], m) for m in g.get("members") or [] if m["id"] not in gone]
         if mem:
             kept.append(dict(g, items=[m["id"] for m in mem], members=mem))
     groups["deferred"] = [d for d in groups.get("deferred") or [] if d.get("id") not in gone]
     new_groups = []
+    have = {i for g in kept for i in g["items"]}
+    added = [i for i in added if i not in have]
     if added:
         nums = [int(m.group(1)) for g in kept for m in [re.match(r"g(\d+)$", g["gid"])] if m]
         nxt = max(nums, default=0) + 1
@@ -469,6 +484,8 @@ def cmd_carry(a):
              "event": "carry", "item": i, "from": prev, "to": "next", "into": target.name,
              "superseded": superseded[i], "note": f"{i} carried to {target.name}"})
     kblib.write_json(work / "batch.json", rec)
+    reviewed = kb_review.move(work, target, moving) if keep else 0
+    src_groups = _groups_of(work, moving) if keep else []
     if promoted:
         src_old = src_new = _load_or(work / "owners.json", {})
     else:
@@ -598,7 +615,7 @@ def cmd_carry(a):
 
     # 3. the target's owners, author-items and groups
     _, t_new, t_by_id = _rebuild(target, a)
-    new_groups = _patch_groups(target, t_by_id, added=moving)
+    new_groups = _patch_groups(target, t_by_id, added=moving, carried=src_groups)
 
     orphaned = (src_new.get("orphaned") or []) + (t_new.get("orphaned") or [])
     summary = {"carried": moving, "from": work.name, "into": target.name,
@@ -612,7 +629,7 @@ def cmd_carry(a):
                                 for o in t_new.get("owners") or []],
                "new_groups": [] if keep else
                              [{"gid": g["gid"], "items": g["items"]} for g in new_groups],
-               "kept_ops": keep,
+               "kept_ops": keep, "kept_verdicts": reviewed,
                "source": {"reauthor": [] if promoted or keep else
                           _reauthor(work, rows, moving, src_old, src_new),
                           "restage": bool(rec.get("write_batch_id")) and not promoted},
@@ -826,7 +843,7 @@ def _parser():
     m.add_argument("--keep-ops", action="store_true",
                    help="with --to next: split an authored sub-batch that is too big for one "
                         "write batch. The items and their ops files move to <sub-batch>-p<k>, "
-                        "with nothing to author again (assemble's split summary names them)")
+                        "with nothing to author or review again (assemble's split summary names them)")
     m.add_argument("--kb")
     pt = sub.add_parser("partition", help="Parallel mode: cut a wave's items into parallel lanes")
     pt.add_argument("--manifest", required=True)

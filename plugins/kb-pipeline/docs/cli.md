@@ -326,3 +326,21 @@ kb_coverage.py report --grades <file> [<file> ...] [--by library,category] [--ou
 |---|---|
 | `kb_author_groups.py --items <work>/author-items.json --out <work>/groups.json [--config <file>]` | A subject family of more than `grouping.family_split_over` items (default 40; `0` never splits) is split into sub-families by **engagement**: the client folder (the shallowest folder named for the subject, any spelling; else the folder after the last date folder) plus its sub-folder, with the folders above it. Year folders are not part of the engagement (`delivered-projects/2024/Iris/SOW` and `…/2025/Iris/SOW` are one); quarter and month folders are (`proposals/2022/Q1 2022/<client>/` is its own pursuit). An engagement still over the limit is cut by year. Items that touch one pursuit or case study stay in one sub-family across sub-folders: a shared supersession target, versions of one document, or a shared `creates` / `updates` / `chainRefs` ref on the item (never the subject itself). Each sub-family is ordered and segmented as before; a one-item sub-family goes to the leftovers. Sub-families run in parallel: a subject spread over two or more of them is always a hub, its largest sub-family owns its changes (`hub`, first in `groups.json`) and every other item of it gets the cite-only HUB plan edit. A split group carries `split {subject, part, parts, engagement, family_items}`; `stats.family_split` gives `over`, `families_split`, `sub_families`, `subjects`, `longest_chain_before` and `longest_chain_after` (segments of the longest sequential chain, without and with the split). |
 | `kb_tuning.py show` | `grouping.family_split_over` (40). |
+
+## kb-pipeline 3.8.0 (reviews that cannot be skipped)
+
+| Command | What changed |
+|---|---|
+| `kb_review.py check --work <W>` | New. What stops the batch from loading: an atom not reviewed, changed after its review, blocked, or with new warnings, targets or near duplicates. Writes `<W>/review-report.json`. Exit 0 none · 1 `problems`, `regate_items` · 2 stop |
+| `kb_review.py accept --work <W> (--key <key>… \| --all) --reason "<words>"` | New. The operator accepts a problem as it is now. Never unattended |
+| `kb_batch.py release --work <W>` | New. Takes a validated batch off the write layer for its review (`stage: reviewing`); needs the gate snapshot |
+| `kb_batch.py promote` | Checks the review of a write batch of kind `ingest` first: exit 1 with `review_problems`, nothing written |
+| `kb_batch.py validate` | Records `validate.context` (contract and edge targets) |
+| `kb_wf_script.py gate` / `save gate` | `gate` saves `review-snapshot.json`, rows carry `omissions` and `nearDuplicates`; `save gate` writes `review-ledger.json` |
+| `kb_word_check.py --work <W> [--only <ids>] [--out <f>]` | New. Source clause against entry, for the categories in `review.word_check`; compares words, not meaning |
+| `kb_strategy_hold.py --kb <kb> --manifest <f> [--allow <raw_path>… --reason "<words>"]` | New. Holds version notes with no dated approval or a skipped number before they are registered. Exit 0 none · 1 held · 2 stop |
+| `kb_split_doc.py split --kb <kb> --manifest <f> [--only <raw_path>…]` | New. Cuts a long document note into parts, only in the libraries of `split.libraries` (default none) or when `--only` names it; the others are listed as `long`. Exit 0 nothing cut · 1 parts written, detect again · 2 stop |
+| `kb_split_doc.py coverage --kb <kb> --manifest <f> [--out <f>]` | New. Parts with no entries and no reason. Exit 0 none · 1 `lost` · 3 no split document |
+| `kb_route.py move --to next --keep-ops` | The moved items keep their author groups and their reviews (`kept_verdicts`) |
+
+Config blocks: `review` (`word_check`, `max_omissions`, `approval_field`) and `split` (`libraries`, `over_chars`, `part_chars`, `exts`); `kb_tuning.py show` prints the defaults.

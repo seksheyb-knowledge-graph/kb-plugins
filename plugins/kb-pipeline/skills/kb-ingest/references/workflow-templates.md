@@ -343,6 +343,8 @@ export const meta = {
 }
 // args: { mcpServer /* the run's MCP server name: the one the preflight resolved from the config's required mcp_server, embedded by kb_wf_script.py --mcp-server */, atoms: [{ item, refOrUid, opsPath, rawPath, absPath, library, packPath, excerptPath,
 //                   validateWarnings /* [{kind, message}], [] when none */,
+//                   omissions? /* kb_word_check.py: [{id, where, segment, missing}] */,
+//                   nearDuplicates? /* [{refs, names, against}] of assemble */,
 //                   stateProposal?, excludedClasses?, round?,
 //                   linkOnly?: true, siblingItems?: [item ids], siblingOpsPaths?: [ops file paths] }],
 //         units: [{ label /* gN, gN+k (packed small groups), gN#2 (a split part) */, gids, items,
@@ -393,8 +395,11 @@ ${itemHead}${others.length ? `
 Other ops files of the same author group(s), read-only context (not audited here): ${others.join(' , ')}` : ''}
 
 Atoms:
-${atoms.map((a, i) => `${i + 1}. [${a.item}] ${a.refOrUid}${a.linkOnly ? `\n   LINK-ONLY: this item's file only cites its document on this atom and does not write it${(a.siblingOpsPaths || []).length ? `; the atom is written by ${a.siblingItems.join(', ')}: sibling_ops_file ${a.siblingOpsPaths.join(' , ')}` : '; it is already in the graph: get_atom reads it'}` : ''}${(a.validateWarnings || []).length ? `\n   validateWarnings: ${JSON.stringify(a.validateWarnings)}` : ''}`).join('\n')}${atoms.some(a => (a.validateWarnings || []).length) ? `
-validateWarnings: write-layer warnings on this atom. Treat round-number and currency warnings as manufactured-content checks.` : ''}${atoms.some(a => a.linkOnly) ? `
+${atoms.map((a, i) => `${i + 1}. [${a.item}] ${a.refOrUid}${a.linkOnly ? `\n   LINK-ONLY: this item's file only cites its document on this atom and does not write it${(a.siblingOpsPaths || []).length ? `; the atom is written by ${a.siblingItems.join(', ')}: sibling_ops_file ${a.siblingOpsPaths.join(' , ')}` : '; it is already in the graph: get_atom reads it'}` : ''}${(a.validateWarnings || []).length ? `\n   validateWarnings: ${JSON.stringify(a.validateWarnings)}` : ''}${(a.nearDuplicates || []).length ? `\n   nearDuplicates: ${JSON.stringify(a.nearDuplicates)}` : ''}${(a.omissions || []).length ? `\n   omissions: ${JSON.stringify(a.omissions)}` : ''}`).join('\n')}${atoms.some(a => (a.validateWarnings || []).length) ? `
+validateWarnings: write-layer warnings on this atom. Treat round-number and currency warnings as manufactured-content checks.` : ''}${atoms.some(a => (a.nearDuplicates || []).length) ? `
+nearDuplicates: other entries whose names read like this one (get_atom reads one that is "against": "graph"). The same subject twice is a "bundled-atom" block that names the entry to keep; a different subject needs no finding.` : ''}${atoms.some(a => (a.omissions || []).length) ? `
+
+OMISSIONS: a script compared the source clause with the entry, word by word, and lists what the entry lacks. Run your check 14 on each row and return its ruling in the atom's "omissions": every listed id, exactly once.` : ''}${atoms.some(a => a.linkOnly) ? `
 
 LINK-ONLY ATOMS (those marked above): the atom's text is NOT in this item's ops file. Read its sibling_ops_file (read-only context: what the atom claims) or get_atom for a live atom, then audit THIS item's contribution only: (a) does this item's raw note support what the atom says of its subject (provenance-honesty: link_document is a claim that this document feeds the atom; flag a twin that is about a different subject, engagement, product or version) and (b) any appended lines (your checks 1, 3, 5, 7). Do not audit the sibling's own ops, and never flag the atom as missing from this file.` : ''}${props.length ? `
 
@@ -402,7 +407,7 @@ STATE SUPERSESSION: the ops carry a State supersession proposal (an update_atom 
 
 STATE POLICY: defer. This run never writes a State supersession. Where your remedy for a finding would be "propose a State supersession" (check 4's stale State line), report it with severity "defer" (not warn or block) and put the one dated line to add in the suggestion; it goes to kb-edit and does not flag the atom. An atom whose only findings are "defer" gets verdict "pass".` : ''}${A.scoped ? `
 
-SCOPED RE-GATE (Checkpoint 2): these atoms were re-authored after your earlier findings. Check ONLY (a) whether each earlier finding for each atom is resolved ("violations.gatekeeper_findings" in the item's earlier_findings file, matched by "atom"), and (b) the lines that changed in this round (compare the item's previous_ops file with its ops_file). Report a finding only for an unresolved earlier finding or for a changed line; anything else is out of scope for this pass. Use "block" only for what your instructions or the excerpt treat as blocking.` : ''}`
+SCOPED RE-GATE (Checkpoint 2): these atoms were re-authored after your earlier findings. Check ONLY (a) whether each earlier finding for each atom is resolved ("violations.gatekeeper_findings" in the item's earlier_findings file, matched by "atom"), (b) the lines that changed in this round (compare the item's previous_ops file with its ops_file), and (c) the omissions listed for the atom. Report a finding only for an unresolved earlier finding, a changed line or a must-fix omission; anything else is out of scope for this pass. Use "block" only for what your instructions or the excerpt treat as blocking.` : ''}`
 }
 const ask = (u, atoms, retry) => agent(gatePrompt(u, atoms), {
   label: `gate:${A.batchId}:${u.label}${retry ? ':retry' : ''}`, phase: 'Gate',

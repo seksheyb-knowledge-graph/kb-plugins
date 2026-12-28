@@ -59,7 +59,7 @@ cannot classify (several Documents at its path and no log row naming them) is
 listed in ``errors``, never guessed.
 
 Output (``--out``): ``{kb, generated_at, new, changed, vanished, unchanged,
-outside, errors, counts, earlier_documents_from}``. stdout: one JSON summary line.
+outside, errors, split, counts, earlier_documents_from}``. stdout: one JSON summary line.
 Exit: 0 clean · 1 errors (unreadable notes, graph errors) · 2 stop (no kb dir,
 no config, no manifest) · 3 nothing to classify.
 """
@@ -136,6 +136,14 @@ def ledger_summary(client, doc_id, rows=None):
         if r.get("kind") == "FED" and r.get("uid") and r["uid"] not in atoms:
             atoms.append(r["uid"])
     return status, atoms
+
+
+def is_split(path):
+    """True when the note at ``path`` was cut into parts that together hold all of it."""
+    if not (path.parent / f"{path.stem}-parts").is_dir():
+        return False
+    import kb_split_doc                       # it imports this module
+    return kb_split_doc.already_split(path)
 
 
 class FolderError(kblib.KblibError):
@@ -251,7 +259,7 @@ def detect(kb, client, manifests=None, libraries=None, cache=None, folders=None)
     libs = list(kblib.libraries()) if libraries is None else list(libraries)
     cache = cache or {}
     fresh = {}
-    new, changed, outside, errors = [], [], [], []
+    new, changed, outside, errors, split = [], [], [], [], []
     unchanged = hashed = cache_hits = 0
     seen = set()
     graph_index = {}          # lib -> {raw_path: [doc_id, ...]} or None (R2 missing)
@@ -406,6 +414,9 @@ def detect(kb, client, manifests=None, libraries=None, cache=None, folders=None)
                 fresh.pop(rp, None)
                 errors.append({"raw_path": rp, "error": "body changed during detect; re-run"})
                 continue
+        if is_split(p):                   # its parts are ingested instead (kb_split_doc.py)
+            split.append(rp)
+            continue
         fm = fm_scalars(text)
         item = {"raw_path": rp, "abs_path": str(p), "library": lib,
                 "family": kblib.source_family(manifest(lib), rp),
@@ -455,10 +466,10 @@ def detect(kb, client, manifests=None, libraries=None, cache=None, folders=None)
 
     counts = {"new": len(new), "changed": len(changed), "vanished": len(vanished),
               "unchanged": unchanged, "outside": len(outside), "errors": len(errors),
-              "empty": sum(1 for i in items if i["empty"]), "hashed": hashed,
+              "empty": sum(1 for i in items if i["empty"]), "split": len(split), "hashed": hashed,
               "cache_hits": cache_hits}
     out = {"kb": str(kb), "generated_at": kblib.now_iso(), "new": new, "changed": changed,
-           "vanished": vanished, "unchanged": unchanged, "outside": outside,
+           "vanished": vanished, "unchanged": unchanged, "outside": outside, "split": split,
            "errors": errors, "counts": counts,
            "earlier_documents_from": sorted(sources) or ["graph"], "_cache": fresh}
     if libraries is not None:
@@ -536,7 +547,7 @@ def main(argv=None, client=None):
     kblib.emit_summary(summary)
     if c["errors"]:
         return kblib.EXIT_FAIL
-    if not (c["new"] or c["changed"] or c["unchanged"] or c["vanished"]):
+    if not (c["new"] or c["changed"] or c["unchanged"] or c["vanished"] or c["split"]):
         return kblib.EXIT_VACUOUS
     return kblib.EXIT_OK
 

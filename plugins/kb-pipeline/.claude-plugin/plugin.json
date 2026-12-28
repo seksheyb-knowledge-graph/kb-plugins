@@ -1,6 +1,6 @@
 {
   "name": "kb-pipeline",
-  "version": "3.7.0",
+  "version": "3.8.0",
   "description": "Knowledge-graph ingestion pipeline on kb-graph \u2014 Tika and local whisper.cpp extraction and session capture into the kb raw tree per library; one Notion inbox for work and personal links pasted in chat; incremental ingest of raw notes into the Neo4j knowledge graph (triage, entity identity, neighbourhood-aware authoring, staged batches through kb-graph's validated write layer, gates, operator checkpoints); full create, update, retire and delete of atoms, edges, stages and entities; provenance-cited query scoped by library and audience over a shared retrieval method; audit, remediation, contradiction resolution and doctor; read-only scout and reader agents that other plugins dispatch for library-scoped retrieval. All writes go only through kb-graph's write layer: stage, validate, promote.",
   "author": {
     "name": "Knowledge Graph Plugins"

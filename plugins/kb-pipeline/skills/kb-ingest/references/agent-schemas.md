@@ -72,9 +72,11 @@ const GatekeeperSchema = { type:"object", required:["ref_or_uid","ops_path","ver
   ref_or_uid:{type:"string"}, ops_path:{type:"string"},
   verdict:{enum:["pass","flag"]},
   findings:{type:"array", items:{type:"object", required:["check","severity"], properties:{
-    check:{enum:["bleed-through","recycled-proof-point","manufactured-content","neighbourhood-contradiction","provenance-honesty","state-supersession","hard-exclusion","edge-pair","generic-edge","edge-evidence","cross-library-edge","restated-layer","bundled-atom","atom-rule","bad-event","bad-outcome"]},
+    check:{enum:["bleed-through","recycled-proof-point","manufactured-content","neighbourhood-contradiction","provenance-honesty","state-supersession","hard-exclusion","edge-pair","generic-edge","edge-evidence","cross-library-edge","restated-layer","bundled-atom","atom-rule","bad-event","bad-outcome","omitted-wording"]},
     severity:{enum:["block","warn","defer"]},           // defer: a State supersession the run's STATE POLICY (defer) does not let it write; the suggestion holds the dated line to add
-    evidence:{type:"string"}, suggestion:{type:"string"} }}} }};
+    evidence:{type:"string"}, suggestion:{type:"string"} }}},
+  omissions:{type:"array", items:{type:"object", required:["id","ruling"], properties:{   // one per omission the prompt lists for the atom, no others
+    id:{type:"string"}, ruling:{enum:["kept","allowed","must-fix"]}, note:{type:"string"} }}} }};
 
 // Gatekeeper agent return (Workflow #3): one gatekeeper per gate unit (2.2.0, proposal G: an author
 // group, small groups packed; at most gate.max_atoms atoms per call), one GatekeeperSchema verdict

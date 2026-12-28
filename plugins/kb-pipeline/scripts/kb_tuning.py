@@ -36,6 +36,18 @@ Blocks and defaults::
       "max_chars": 30000,             # ... this many characters of ops
       "max_atoms": 40                 # atoms per gatekeeper call (a bigger group is split)
     },
+    "review": {
+      "word_check": {"contract-term": {"clause_field": "rfp_clause", "section": "Term"}},
+                                      # categories whose section restates a source clause
+      "max_omissions": 12,            # rows per entry shown to the gatekeeper
+      "approval_field": "approved_by_ref"    # frontmatter of a version note (kb_strategy_hold)
+    },
+    "split": {
+      "libraries": [],                # where long document notes are cut without being named
+      "over_chars": 150000,           # a document note above this is long; 0 = none is
+      "part_chars": 25000,            # aimed size of a part
+      "exts": ["pdf", "docx", ...]    # of the source file: never a transcript or a thread
+    },
     "concurrency": {
       "agent_cap": 55,                # running agents across this session's workflows
       "hard_ceiling": 64,             # Claude Code's own per-session sub-agent ceiling
@@ -89,6 +101,17 @@ DEFAULTS = {
         "max_items": 6,
         "max_chars": 30000,
         "max_atoms": 40,
+    },
+    "review": {
+        "word_check": {"contract-term": {"clause_field": "rfp_clause", "section": "Term"}},
+        "max_omissions": 12,
+        "approval_field": "approved_by_ref",
+    },
+    "split": {
+        "libraries": [],
+        "over_chars": 150000,
+        "part_chars": 25000,
+        "exts": ["pdf", "docx", "doc", "rtf", "odt"],
     },
     "concurrency": {
         "agent_cap": 55,
@@ -163,6 +186,14 @@ def grouping(config=None):
 
 def gate(config=None):
     return block("gate", config)
+
+
+def review(config=None):
+    return block("review", config)
+
+
+def split(config=None):
+    return block("split", config)
 
 
 def cost(config=None):

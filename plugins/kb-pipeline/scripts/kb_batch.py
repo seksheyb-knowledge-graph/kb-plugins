@@ -7,6 +7,7 @@ through stage → validate → promote (or discard). The plugin's only write pat
                          [--live-titles <json>] [--discard-staged]
     kb_batch.py stage    --work <work> --reason <text> [--kind <kind>]
     kb_batch.py validate --work <work> [--out <work>/gate-report.json]
+    kb_batch.py release  --work <work>
     kb_batch.py promote  --work <work>
     kb_batch.py discard  --work <work>
     kb_batch.py status   --work <work>
@@ -73,8 +74,16 @@ validate
     the write layer checked nothing (vacuous, never a pass). Failing ops and gate
     failures are mapped to items through ``atom-map.json``.
 
+release
+    After a clean validate: discard the staged copy and set ``stage: reviewing``, so other
+    batches can load while the gatekeeper reads this one. Assemble, stage and validate
+    again before promote.
+
 promote
-    Only after a clean validate. ``promote_batch`` is all or nothing: a rejection
+    Only after a clean validate and, for an ingest batch, only when ``kb_review.py`` finds
+    that every atom has a passing verdict on exactly these ops (else exit 1 with
+    ``review_problems``, ``regate_items`` and ``review-report.json``; nothing is written
+    and the batch stays validated). ``promote_batch`` is all or nothing: a rejection
     (stale ``expected_rev`` or any failing check) changes nothing and leaves the
     batch staged at ``validated-failed`` (exit 1). Success writes the result to
     ``batch.json`` and the close record ``<kb>/_state/batches/<batch>.json``.
@@ -120,6 +129,7 @@ import kblib  # noqa: E402
 import kbapi  # noqa: E402
 import kb_tuning  # noqa: E402
 import kb_validate_ops as V  # noqa: E402
+import kb_review  # noqa: E402
 
 ATTACH_FILE = "attach-ops.json"
 DEDUPE_FILE = "dedupe.ops.json"
@@ -132,15 +142,19 @@ BY = "kb_batch.py"
 # Every stage value this script writes (batch-record.md "stage values").
 WRITTEN_STAGES = ("assembled", "assemble-failed", "staging", "staged", "validated",
                   "validated-failed", "promoting", "promoted", "promote-unknown",
-                  "authoring")
+                  "authoring", "reviewing")
 # Stages in which a batch is held on the write layer (checkpoint-2 is the
 # orchestrator's, set on a validated batch).
 STAGED_STAGES = ("staged", "validated", "validated-failed", "checkpoint-2")
 CRASH_STAGES = ("staging", "promoting", "promote-unknown")
 DONE_STAGES = ("promoted", "closed")
 # Stages a discard returns to authoring (the orchestrator's earlier stages stay).
-DISCARDABLE_STAGES = ("assembled", "assemble-failed", "staging", "authoring") + STAGED_STAGES
+DISCARDABLE_STAGES = ("assembled", "assemble-failed", "staging", "authoring",
+                      "reviewing") + STAGED_STAGES
 PROMOTABLE_STAGES = ("validated", "checkpoint-2")
+# Off the write layer while the gatekeeper reads it (``release``). Not in
+# ``INFLIGHT_STAGES``: other batches may stage and promote meanwhile.
+REVIEW_STAGE = "reviewing"
 
 # Keys of batch.json this script owns (batch-record.md "Writer" column).
 OWN_KEYS = ("stage", "write_batch_id", "write_kind", "reason", "staged_at", "ops_count", "ops_sha256",
@@ -1253,7 +1267,7 @@ def cmd_stage(ctx):
     st = rec.get("stage")
     if st in STAGED_STAGES and rec.get("write_batch_id"):
         return kblib.EXIT_OK, {"write_batch_id": rec["write_batch_id"], "already_staged": True}
-    if st not in ("assembled", "staging"):
+    if st not in ("assembled", "staging", REVIEW_STAGE):
         raise Refused(f"cannot stage a batch that is {st}"
                       + ("; fix the errors and re-assemble" if st == "assemble-failed" else ""))
     if not rec.get("ops_count"):
@@ -1282,7 +1296,7 @@ def cmd_stage(ctx):
     try:
         bid = client.stage_batch(ops, reason, kind=kind)
     except BaseException:
-        ctx.rec["stage"] = "assembled"
+        ctx.rec["stage"] = "assembled" if st == "staging" else st
         raise
     ctx.rec.update(stage="staged", write_batch_id=bid, staged_at=kblib.now_iso(),
                    promote=None)
@@ -1327,6 +1341,8 @@ def cmd_validate(ctx):
                                      for w in warnings) if it is not None)
     rec["validate"].update(warnings=len(warnings), warning_items=warn_items)
     rec["stage"] = "validated" if ok else "validated-failed"
+    if ok and kb_review.review_required(rec):
+        rec["validate"]["context"] = kb_review.context(ctx.client(), ctx.work)
     summary = {"ok": ok, "checked": checked, "op_violations": rec["validate"]["op_violations"],
                "gate_failures": rec["validate"]["gate_failures"],
                "failing_items": failing_items, "warnings": len(warnings),
@@ -1629,7 +1645,37 @@ def cmd_promote(ctx):
             or not (rec.get("validate") or {}).get("ok"):
         raise Refused(f"cannot promote a batch that is {st}; it needs a clean validate first")
     ops = ctx.load_ops()
+    if kb_review.review_required(rec):
+        held = kb_review.problems(ctx.work)
+        if held:
+            return kblib.EXIT_FAIL, dict(
+                kb_review.report(ctx.work, held), promoted=False,
+                error="the batch is not what the gatekeeper reviewed and passed; nothing was "
+                      "written. Gate the items in regate_items again (or fix them first)")
     return _promote_now(ctx, ctx.client(), ops)
+
+
+# --------------------------------------------------------------------- release
+
+def cmd_release(ctx):
+    """Take a validated batch off the write layer for its review, so that other batches can
+    load. The ops stay as they are; the review ledger ties the verdicts to them."""
+    rec = ctx.need_record()
+    st = rec.get("stage")
+    if st == REVIEW_STAGE:
+        return kblib.EXIT_OK, {"released": True, "already_released": True}
+    if st not in PROMOTABLE_STAGES or not rec.get("write_batch_id") \
+            or not (rec.get("validate") or {}).get("ok"):
+        raise Refused(f"cannot release a batch that is {st}; it needs a clean validate first")
+    ctx.load_ops()                       # refuses ops that changed since assemble
+    wbid = rec["write_batch_id"]
+    ctx.client().discard_batch(wbid)
+    rec["write_batch_id"] = None
+    rec["stage"] = REVIEW_STAGE
+    return kblib.EXIT_OK, {"released": True, "discarded_write_batch": wbid,
+                           "history_note": f"released for review: discarded write-layer batch "
+                                           f"{wbid}; assemble, stage and validate again before "
+                                           f"promote"}
 
 
 # --------------------------------------------------------------------- discard
@@ -1674,11 +1720,11 @@ def cmd_status(ctx):
 BATCH_KINDS = ("ingest", "edit", "remediate", "resolve", "register")
 
 COMMANDS = {"assemble": cmd_assemble, "stage": cmd_stage, "validate": cmd_validate,
-            "promote": cmd_promote, "discard": cmd_discard, "status": cmd_status}
+            "release": cmd_release, "promote": cmd_promote, "discard": cmd_discard, "status": cmd_status}
 
 
 def _parser():
-    ap = argparse.ArgumentParser(description="Assemble, stage, validate, promote or discard "
+    ap = argparse.ArgumentParser(description="Assemble, stage, validate, release, promote or discard "
                                              "one kb-pipeline batch.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in COMMANDS:
