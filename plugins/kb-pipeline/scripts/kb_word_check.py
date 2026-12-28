@@ -29,7 +29,7 @@ A row is a lead, not a fault: the entry may say the same in other words. Limits:
 compares words, not meaning. A changed order, a swapped "and" and "or", or a wrong word
 that also occurs elsewhere in the entry is not found.
 
-Exit: 0 checked · 2 stop (no atom-map.json) · 3 no entry to check.
+Exit: 0 checked · 2 stop (no atom-map.json, or any other error) · 3 no entry to check.
 """
 import argparse
 import hashlib
@@ -268,7 +268,7 @@ def omissions(ops, atoms, doc_id, path, kb, config=None):
     return check(entries, read_source(doc_id, path, kb), int(cfg["max_omissions"]))
 
 
-@kblib.stops_on_config_error
+@kblib.stops_on_any_error
 def main(argv=None):
     ap = argparse.ArgumentParser(description="List the words of a source clause that its entry lacks.")
     ap.add_argument("--work", required=True)

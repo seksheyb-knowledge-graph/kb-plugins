@@ -248,6 +248,7 @@ def cmd_prep(a):
     client, alias_rows = None, None
     if a.graph:
         import kbapi   # late: only --graph reads the graph
+        kbapi.reexec_if_needed(a.backend)
         client = kbapi.connect(a.backend, audience=kblib.writer_audience())
         ap = work / "packs" / "alias-table.json"
         alias_rows = json.loads(ap.read_text(encoding="utf-8")) if ap.is_file() else None

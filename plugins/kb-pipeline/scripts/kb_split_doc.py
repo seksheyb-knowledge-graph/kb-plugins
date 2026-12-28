@@ -34,7 +34,7 @@ part that is ``missing`` (its lines are in no part) or ``not_loaded`` (no entrie
 stated reason), with the headings in it.
 
 Exit: 0 nothing to do or all parts accounted for · 1 parts written, or parts lost · 2 stop
-(no manifest, the parts do not join to the note) · 3 coverage: no split document.
+(no manifest, the parts do not join to the note, or any other error) · 3 coverage: no split document.
 """
 import argparse
 import re
@@ -248,7 +248,9 @@ def cmd_coverage(a, kb, man, client):
                 folders.setdefault(path.parent, set()).add(fm["original_sha256"])
     if not folders:
         return kblib.EXIT_VACUOUS, {"documents": 0}
-    client = client or kbapi.connect(backend=a.backend)
+    if client is None:
+        kbapi.reexec_if_needed(a.backend)
+        client = kbapi.connect(backend=a.backend)
     docs, lost = 0, []
     for folder, shas in sorted(folders.items()):
         parts = _parts_in(folder)
@@ -284,7 +286,7 @@ def cmd_coverage(a, kb, man, client):
     return (kblib.EXIT_FAIL if lost else kblib.EXIT_OK), out
 
 
-@kblib.stops_on_config_error
+@kblib.stops_on_any_error
 def main(argv=None, client=None):
     ap = argparse.ArgumentParser(description="Cut a very long document note into parts and check them.")
     sub = ap.add_subparsers(dest="cmd", required=True)

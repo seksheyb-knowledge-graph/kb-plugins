@@ -1004,6 +1004,38 @@ def stops_on_config_error(main):
     return wrapper
 
 
+def stops_on_any_error(main):
+    """``stops_on_config_error`` for a script whose exit 1 is a normal result (notes held,
+    parts written, problems listed). Python also exits 1 on an uncaught exception, so a
+    caller would take a crash for that result: here every error ends as EXIT_STOP, with
+    its one-line summary, and the traceback of an unexpected one on stderr."""
+    import functools
+    import traceback
+
+    def stop(e):
+        if not isinstance(e, KblibError):
+            traceback.print_exc()
+        emit_summary({"error": f"{type(e).__name__}: {e}", "exit": EXIT_STOP})
+        return EXIT_STOP
+
+    @functools.wraps(main)
+    def inner(*args, **kwargs):
+        try:
+            return main(*args, **kwargs)
+        except Exception as e:
+            return stop(e)
+
+    guarded = stops_on_config_error(inner)
+
+    @functools.wraps(main)
+    def wrapper(*args, **kwargs):
+        try:
+            return guarded(*args, **kwargs)
+        except Exception as e:                # before main: the KB root of --kb
+            return stop(e)
+    return wrapper
+
+
 # ---------------------------------------------------------------------- time
 
 def now_iso():

@@ -62,7 +62,8 @@ Never use it in an unattended run.
 Only an ingest batch needs a review (``review_required``): ``write_kind`` is ``ingest``
 and it is not an attach batch (its lines were reviewed with the batch it belongs to).
 
-Exit: 0 nothing holds the batch · 1 problems (listed) · 2 stop (no batch, no such key).
+Exit: 0 nothing holds the batch · 1 problems (listed) · 2 stop (no batch, no such key,
+or any other error: nothing was checked).
 """
 import argparse
 import copy
@@ -476,7 +477,7 @@ def move(work, target, items):
     return moved
 
 
-@kblib.stops_on_config_error
+@kblib.stops_on_any_error
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Check that an ingest batch was reviewed as it stands.")
     sub = ap.add_subparsers(dest="cmd", required=True)

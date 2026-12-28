@@ -24,7 +24,7 @@ the operator gives the approval, corrects the note, or adds the missing version.
 ``--allow`` keeps a note in the run on the operator's word (attended runs only).
 
 Exit: 0 nothing held · 1 notes held (listed; go on with the rest) · 2 stop (no manifest, no
-graph, or --allow without a reason).
+graph, --allow without a reason, or any other error: nothing was checked).
 """
 import argparse
 import re
@@ -119,7 +119,7 @@ def check(items, rule, live, approval_field, allowed=()):
     return held
 
 
-@kblib.stops_on_config_error
+@kblib.stops_on_any_error
 def main(argv=None, client=None):
     ap = argparse.ArgumentParser(description="Hold version notes with no named approval or a skipped version.")
     ap.add_argument("--kb", help="the kb dir (default: <KB root>/kb)")
@@ -149,7 +149,9 @@ def main(argv=None, client=None):
     held, checked = [], 0
     try:
         for library, rows in sorted(by_lib.items()):
-            client = client or kbapi.connect(backend=a.backend)
+            if client is None:
+                kbapi.reexec_if_needed(a.backend)
+                client = kbapi.connect(backend=a.backend)
             rule = kblib.load_manifest(library, client=client).get("version_series")
             if not rule:
                 continue
