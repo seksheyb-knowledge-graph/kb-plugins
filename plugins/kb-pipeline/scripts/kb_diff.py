@@ -798,6 +798,27 @@ class Differ:
                 "other": None, "order": "subject", "text": op.get("text") or "",
                 "resolved_at": None, "prior": None, "edge_reused": False, "review": True}
 
+    def op_propose_type(self, i, op, out):
+        out.append(f"- Type proposal flag added: `{op.get('proposed_type')}` (nearest "
+                   f"`{op.get('nearest')}`); no type is created"
+                   + (f", ref `{op['ref']}`" if isinstance(op.get("ref"), str) else ""))
+        out.append(f"- section: {_fmt(op.get('section'))}")
+        out.append(f"- example: {_fmt(op.get('example'))}")
+        out.append(f"- why it does not fit: {_fmt(op.get('why'))}")
+        for u in op.get("atoms") or []:
+            if self.atom(u) is None:
+                self.problem(i, f"atom {u!r} not found", out)
+            else:
+                out.append(f"- flags {self.label(u)} (no revision)")
+        for d in op.get("documents") or []:
+            out.append(f"- evidence {self.doc_label(d)}")
+        if isinstance(op.get("ref"), str):
+            atoms = list(op.get("atoms") or [])
+            self.new_flags[op["ref"]] = {
+                "id": op["ref"], "kind": "type-proposal", "uid": atoms[0] if atoms else None,
+                "other": None, "order": "subject", "text": op.get("proposed_type") or "",
+                "resolved_at": None, "prior": None, "edge_reused": False, "review": True}
+
     def op_mark_stale(self, i, op, out):
         a = self.need_atom(i, op.get("uid"), out)
         if a is None:
@@ -862,7 +883,7 @@ class Differ:
             name = op["op"]
             target = (op.get("ref") or op.get("uid") or _edge_id(op) or op.get("eid")
                       or ", ".join(str(e) for e in op.get("eids") or [])
-                      or op.get("flag_id") or op.get("doc_id") or op.get("raw_path")
+                      or op.get("flag_id") or op.get("proposed_type") or op.get("doc_id") or op.get("raw_path")
                       or (f"{op.get('from')} → {op.get('to')}" if "from" in op else ""))
             getattr(self, "op_" + name)(i, op, out)
             sections.append((i, f"`{name}` — {target}", out))

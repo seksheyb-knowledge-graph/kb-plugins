@@ -144,7 +144,7 @@ PROMOTABLE_STAGES = ("validated", "checkpoint-2")
 # Keys of batch.json this script owns (batch-record.md "Writer" column).
 OWN_KEYS = ("stage", "write_batch_id", "write_kind", "reason", "staged_at", "ops_count", "ops_sha256",
             "ref_errors", "rev_chain", "group_chains", "reauthor", "file_errors",
-            "possible_duplicates", "near_duplicates", "link_only_routed", "validate",
+            "possible_duplicates", "near_duplicates", "type_proposals", "link_only_routed", "validate",
             "promote")
 
 GLOBAL_REF_CODES = ("ref_before_create", "ref_created_twice")
@@ -299,6 +299,15 @@ def _dedupe_checks(data):
                                    "duplicate_of"}):
             out.append(V._v("unknown_arg", f"record_ledger: unknown argument {k!r}", i))
     return out
+
+
+def type_proposals(all_ops, owners):
+    """The batch's ``propose_type`` ops, listed for Checkpoint 2 and the run summary."""
+    return [{"item": owners[g], "proposed_type": V.type_slug(op.get("proposed_type")),
+             "nearest": op.get("nearest"), "section": op.get("section"),
+             "example": op.get("example"), "why": op.get("why")}
+            for g, op in enumerate(all_ops)
+            if isinstance(op, dict) and op.get("op") == "propose_type"]
 
 
 def batch_counts(ops):
@@ -1022,6 +1031,7 @@ def cmd_assemble(ctx):
                                       "why": "points-at-deferred-create"})
                     grew = True
     possible_duplicates = _duplicate_meetings(all_ops, owners)
+    proposals = type_proposals(all_ops, owners)
     live_file = getattr(ctx.args, "live_titles", None)
     near, near_skipped = near_duplicates(
         ctx, all_ops, owners, live_rows=_load_live_titles(live_file) if live_file else None)
@@ -1055,7 +1065,8 @@ def cmd_assemble(ctx):
                ops_count=len(all_ops), ops_sha256=sha, ref_errors=ref_errors,
                rev_chain=rev_chain, group_chains=group_chains, reauthor=reauthor,
                file_errors=file_errors, possible_duplicates=possible_duplicates,
-               near_duplicates=near, link_only_routed=routed, promote=None,
+               near_duplicates=near, type_proposals=proposals,
+               link_only_routed=routed, promote=None,
                validate=None if prev_validate is None else
                {"ok": None, "report": None, "attempts": prev_validate.get("attempts", 0),
                 "checked": None, "failing_items": []})
@@ -1064,7 +1075,8 @@ def cmd_assemble(ctx):
                "rev_chain": len(rev_chain), "group_chains": len(group_chains),
                "file_errors": len(file_errors), "attach_ops": len(attach_rows),
                "reauthor": reauthor, "possible_duplicates": len(possible_duplicates),
-               "near_duplicates": len(near), "link_only_routed": len(routed)}
+               "near_duplicates": len(near), "type_proposals": len(proposals),
+               "link_only_routed": len(routed)}
     if discarded:
         summary["discarded"] = discarded
     if near_skipped:

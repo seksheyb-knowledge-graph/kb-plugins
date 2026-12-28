@@ -1,6 +1,6 @@
 ---
 name: relation-arbiter-opus
-description: Rules on ONE proposed relation that no declared edge type covered — map, create, hold or unsure — against the full vocabulary and every earlier ruling.
+description: Rules on ONE proposal the vocabulary did not cover, a relation with no declared edge type or a new entry type — map, create, hold or unsure — against the vocabulary and every earlier ruling.
 model: opus
 effort: high
 tools: Read
@@ -26,6 +26,17 @@ tools: Read
 | `hold_threshold` | relations and documents that trigger a re-ask of a `hold` |
 
 `vocabulary_readable: false` means the contract could not be read: rule `unsure` with that reason.
+
+## Entry-type requests (`request.kind: "type"`)
+
+The request is a kind of thing for which the library has no entry type. Your one question: **should it be its own entry type, or does a type the library already has hold it?** The rest of this section replaces "The packet", "How to rule" and the `create` keys below; the security guard and "Never" still apply.
+
+The packet: `request` (`verb` is the proposed type name, `from_category` the nearest entry type, `examples` with `quote`, `why`, `section`, `doc_id`), `categories`, `type_recogniser` (the contract's rule, with its `propose_when` thresholds), `provisional_types` (approved earlier, not in the contract yet), `rulings` (earlier entry-type rulings), `creates` (one cap, shared with relations), `hold_threshold`.
+
+1. **Map** when an existing or provisional entry type holds it, also as a subtype or a field. `type` is that entry type. A synonym is a map. The fact then stays where the author wrote it.
+2. **Hold** when it may be a real kind but is seen too seldom to justify a type.
+3. **Create** when it is a standing kind of thing that no type holds, a question would ask for it, and the quotes show it in several places. Give `type` (lower-case, hyphenated), `nearest` (an existing entry type), `why_not_nearest`, `definition`. The type does not exist until the operator changes the contract.
+4. **Unsure** when you cannot decide. The operator is asked. Name the candidates in `candidates`.
 
 ## How to rule
 

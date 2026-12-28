@@ -169,6 +169,8 @@ OP_WRITERS = {
     # Flags; kb-edit and kb-resolve raise them by hand. The decay ops (D3, R17):
     # kb-resolve (decayed references) and kb-edit; no author marks an atom stale.
     "raise_flag": ("author", "edit", "resolve"),
+    # the type recogniser (ops-spec §4.31); closed by kb-resolve's resolve_flag
+    "propose_type": ("author", "edit"),
     "mark_stale": ("edit", "resolve"),
     "clear_stale": ("edit", "resolve"),
     # atlas v2: dated activity as an Event (kb-graph add_event). An ingest author writes one
@@ -428,6 +430,47 @@ def _check_status(data, ops, writer, out):
 
 # -------------------------------------------------------- per-op local rules
 
+def type_slug(name):
+    """The write layer's form of a proposed type's name (kbgraph.entities.slugify)."""
+    s = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "unnamed"
+
+
+def _check_proposal_repeats(ops, out):
+    """One ``propose_type`` per proposed type and section in a file."""
+    seen = {}
+    for i, op in enumerate(ops):
+        if not (isinstance(op, dict) and op.get("op") == "propose_type"
+                and _is_str(op.get("proposed_type")) and _is_str(op.get("section"))):
+            continue
+        key = (type_slug(op["proposed_type"]), " ".join(op["section"].split()).casefold())
+        if key in seen:
+            out.append(_v("duplicate_proposal",
+                          f"propose_type: op {seen[key]} already proposes {key[0]!r} for this "
+                          f"section; one per type and section", i))
+        seen.setdefault(key, i)
+
+
+def _check_proposals(ops, vocab, lib, viol):
+    """``propose_type`` against the contract: only in a library with a ``type_recogniser``
+    rule, a proposed type the library lacks, and a ``nearest`` it has."""
+    for i, op in enumerate(ops):
+        if not (isinstance(op, dict) and op.get("op") == "propose_type"):
+            continue
+        if not vocab.manifest.get("type_recogniser"):
+            viol.append(_w("no_type_recogniser",
+                           f"propose_type: the {lib} contract has no type_recogniser rule; "
+                           f"remove the op", i))
+            continue
+        name, near = op.get("proposed_type"), op.get("nearest")
+        if _is_str(name) and type_slug(name) in vocab.categories:
+            viol.append(_w("bad_proposal", f"propose_type: {lib} already has the type "
+                                           f"{type_slug(name)!r}; write the atom instead", i))
+        if _is_str(near) and " ".join(near.split()) not in vocab.categories:
+            viol.append(_w("bad_proposal", f"propose_type: nearest {near!r} is not an entry type "
+                                           f"of {lib} ({', '.join(vocab.categories)})", i))
+
+
 def _patch_field_violations(fields, writer, i, out):
     # writer None is the writer-neutral subset (kb_batch.py assemble): a field some
     # writer may patch passes here; the per-writer rule runs with --writer.
@@ -542,6 +585,18 @@ def _check_op(op, i, file_lib, file_doc, writer, out, append_uids=()):
     elif author and name == "raise_flag" and _foreign(op.get("documents"), file_doc):
         out.append(_v("foreign_document",
                       "raise_flag: an author names only the file's doc_id", i))
+    elif name == "propose_type":
+        for k in kbapi.PROPOSAL_TEXT_ARGS:
+            if not _is_str(op[k]):
+                out.append(_v("bad_proposal", f"propose_type: {k} is a non-empty string", i))
+        docs = op["documents"]
+        if not (isinstance(docs, list) and docs
+                and all(isinstance(d, str) and HEX64.match(d) for d in docs)):
+            out.append(_v("bad_proposal", "propose_type: documents is a non-empty list of "
+                                          "doc_ids (the sources)", i))
+        elif author and _foreign(docs, file_doc):
+            out.append(_v("foreign_document",
+                          "propose_type: an author names only the file's doc_id", i))
     elif name == "resolve_flag" and writer == "resolve" and not _is_str(op.get("note")):
         out.append(_v("missing_note", "resolve_flag: kb-resolve records the decision's "
                                       "reason as a non-empty note", i))
@@ -1115,13 +1170,13 @@ def local_checks(data, library=None, writer=None, kb=None):
                 out.append(_v("ref_before_create",
                               f"{name}.{field} uses ref {val!r} before the op that creates it "
                               f"(op {later_creates[val]})", i))
-        if name == "raise_flag" and isinstance(op.get("atoms"), list):
+        if name in ("raise_flag", "propose_type") and isinstance(op.get("atoms"), list):
             for val in op["atoms"]:
                 if isinstance(val, str) and later_creates.get(val, -1) > i:
                     out.append(_v("ref_before_create",
-                                  f"raise_flag.atoms uses ref {val!r} before the op that "
+                                  f"{name}.atoms uses ref {val!r} before the op that "
                                   f"creates it (op {later_creates[val]})", i))
-        # flag refs: a mark_contradiction's or raise_flag's ref names the Flag it opens; a
+        # flag refs: a FLAG_OPS op's ref names the Flag it opens; a
         # later resolve_flag in this file may resolve it by that ref (api.md §3.4 $ref)
         if name in kbapi.FLAG_OPS and "ref" in op:
             if not _is_str(op["ref"]):
@@ -1144,6 +1199,7 @@ def local_checks(data, library=None, writer=None, kb=None):
             else:
                 created[op["ref"]] = i
     _check_status(data, ops, writer, out)
+    _check_proposal_repeats(ops, out)
     _check_retire_order(ops, out)
     _check_state(ops, file_doc, writer, out)
     _check_stage_events(ops, writer, out)
@@ -1518,6 +1574,7 @@ def v2_checks(data, vocab, ctx, writer="author", source=None, restrictiveness=No
     author = writer == "author"
     order = list(restrictiveness or [])
     ctx.add_file(ops)
+    _check_proposals(ops, vocab, lib, viol)
     edges = _file_edges(ops)
     seen = {}
     readings = vocab.snake_readings()
@@ -2177,6 +2234,11 @@ def main(argv=None, client=None):
             summary["vocab_error"] = verr
         elif vocab is None:
             vocab_state = "v1"
+            report["violations"] += [
+                _v("no_type_recogniser", "propose_type: this contract has no type_recogniser "
+                                         "rule; remove the op", i)
+                for i, op in enumerate(ops if isinstance(ops, list) else [])
+                if isinstance(op, dict) and op.get("op") == "propose_type"]
         else:
             vocab_state = "v2"
             ctx = discover_context(args.ops, args.library, vocab, args.pack,

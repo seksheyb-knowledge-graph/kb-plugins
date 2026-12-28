@@ -199,6 +199,8 @@ OP_REQUIRED = {
     "resolve_flag": ("flag_id", "decision"),
     # API v1.1 round 2 (kb-graph docs/api.md §9.8): review flags and decay
     "raise_flag": ("kind", "text"),
+    # the type recogniser (atlas): a type-proposal Flag; no type is created
+    "propose_type": ("proposed_type", "nearest", "why", "example", "section", "documents"),
     "mark_stale": ("uid", "expected_rev", "reason"),   # reason is the lifecycle_reason:
     "clear_stale": ("uid", "expected_rev", "evidence", "valid_as_of"),  # never a default
     # tags
@@ -222,6 +224,7 @@ OP_OPTIONAL = {
     "mark_contradiction": ("evidence", "ref"),
     "resolve_flag": ("note",),
     "raise_flag": ("atoms", "documents", "ref"),
+    "propose_type": ("atoms", "ref"),
     "mark_stale": ("as_of",),
     # `kind: "stage_change"` is the stage-change form (a pursuit's stage moved): `stage`
     # (required with it) and `from_stage`; no other kind takes either.
@@ -246,7 +249,9 @@ REVIEW_FLAG_KINDS = ("state-transition", "possible-involvement", "quarantine",
 # on; raised by kb-ingest's proposals step (scripts/kb_rulings.py). The server accepts it
 # once kbgraph.write.flags.REVIEW_KINDS lists it (Wave 2 server track).
 # Ops that open a Flag: a later resolve_flag.flag_id may name the op's `ref`.
-FLAG_OPS = ("mark_contradiction", "raise_flag")
+FLAG_OPS = ("mark_contradiction", "raise_flag", "propose_type")
+# propose_type's one-line text arguments (the server collapses their whitespace).
+PROPOSAL_TEXT_ARGS = ("proposed_type", "nearest", "why", "example", "section")
 # mark_stale's reason must satisfy the manifest's stale exception; the contract wording.
 STALE_PREFIX = "Stale:"
 # Report-only server gates (API v1.1 §9.8 P7): never fail; their reports are the
@@ -266,7 +271,7 @@ EDGE_DIRECTIONS = ("directed", "symmetric")
 CONTRACT_PARTS = ("manifest", "rules", "queries", "edges")
 # Args that name an atom: where a create's `ref` is replaced by `{"$ref": i}`.
 _REF_ARGS = ("uid", "from", "to", "other_uid_or_doc")
-_REF_LIST_ARGS = ("atoms",)     # raise_flag
+_REF_LIST_ARGS = ("atoms",)     # raise_flag, propose_type
 
 
 # ---------------------------------------------------------------------- errors
@@ -390,12 +395,12 @@ def ref_or_uid(op):
         return None
     for k in ("ref", "uid", "id", "doc_id", "raw_path", "eid", "flag_id"):
         if k == "ref" and op.get("op") != "create_atom":
-            continue        # a flag ref (mark_contradiction, raise_flag) names no atom
+            continue        # a flag ref (FLAG_OPS) names no atom
         if isinstance(op.get(k), str):
             return op[k]
     if "from" in op:
         return f"{op.get('from')}->{op.get('to')}"
-    if op.get("op") == "raise_flag":
+    if op.get("op") in ("raise_flag", "propose_type"):
         for k in ("atoms", "documents"):
             if isinstance(op.get(k), list) and op[k] and isinstance(op[k][0], str):
                 return op[k][0]
@@ -423,7 +428,7 @@ def shape_violations(op):
             and not isinstance(op["ref"], str):
         out.append(_v("bad-arg", "ref must be a string", field="ref"))
     for k in ("atoms", "documents"):
-        if name == "raise_flag" and k in op and not (
+        if name in ("raise_flag", "propose_type") and k in op and not (
                 isinstance(op[k], list) and all(isinstance(x, str) for x in op[k])):
             out.append(_v("bad-arg", f"{k} must be a list of ids", field=k))
     if name == "link_document" and op.get("archive_reason") is not None \
@@ -1369,7 +1374,7 @@ class _Translation:
                 self.ref_api[op["ref"]] = j
             if name in FLAG_OPS and isinstance(op.get("ref"), str) \
                     and op["ref"] not in self.flag_ref_api:
-                # mark_contradiction's flag is result.flag_id; raise_flag's its subject_id
+                # mark_contradiction's flag is result.flag_id; the others' is subject_id
                 self.flag_ref_api[op["ref"]] = (j, "flag_id" if name == "mark_contradiction"
                                                 else None)
 
@@ -2328,7 +2333,7 @@ class KbgraphClient(KbClient):
                     flags[op.get("ref") or str(i)] = res["flag_id"]
                 if name == "mark_contradiction" and res:
                     disputes[op.get("ref") or str(i)] = dispute_of(op, res)
-            elif name == "raise_flag" and res.get("subject_id"):
+            elif name in ("raise_flag", "propose_type") and res.get("subject_id"):
                 flags[op.get("ref") or str(i)] = res["subject_id"]
             elif name == "register_document":
                 docs[i] = res.get("subject_id")

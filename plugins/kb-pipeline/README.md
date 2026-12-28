@@ -36,7 +36,7 @@ sources ──kb-extract / kb-capture──▶ kb/_raw/<library>/*.md
 | kb-edit | Create, update, retire, delete atoms, edges, stages, entities |
 | kb-remediate | Splits, retypes, merge confirmations |
 | kb-resolve | Works open contradiction flags |
-| relation-arbiter | Standing session that rules on relations ingest proposed with no declared edge type (governed emergence) |
+| relation-arbiter | Standing session that rules on new relation types and new entry types that ingest proposed; asks you about the ones it cannot decide |
 
 The one-time migration of this laptop's Obsidian vaults into the graph is not a plugin skill: it is planned and run from kb-graph (docs/migration.md in `knowledge-connectors/atlas`). A Knowledge Base built from scratch never needs it.
 
@@ -71,7 +71,7 @@ Agents are dispatched by skills (or by other plugins), never typed. Call them pl
 | `atom-gatekeeper-sonnet` | Sonnet / medium | kb-ingest | Audits the atoms of one item's ops file, a verdict per atom |
 | `kb-scout-haiku` | Haiku / low | other plugins (strategy-and-sales) | Finds candidate atoms for one brief within the given libraries; never reads atom bodies; writes `{candidates, searched, gaps}` JSON |
 | `kb-reader-sonnet` | Sonnet / medium | other plugins (strategy-and-sales) | Reads the scout's candidates by section and writes a findings.md where every claim cites atom uid → Document raw path |
-| `relation-arbiter-opus` | Opus / high | relation-arbiter (one request at a time) | Rules on one proposed relation: map to an existing type (possibly flipped), create a type, hold or unsure; returns one JSON ruling |
+| `relation-arbiter-opus` | Opus / high | relation-arbiter (one request at a time) | Rules on one proposed relation or entry type: map to an existing type, create a type, hold or unsure; returns one JSON ruling |
 
 The scout and reader's inputs and outputs are fixed in `references/retrieval-protocol.md` §9.
 

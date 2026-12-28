@@ -190,7 +190,7 @@ All five subcommands take `--kb` and `--backend`; stdout is one JSON summary lin
 | Script | Changed in W6 (API v1.1 round 2, kb-graph api.md §9.8) |
 |---|---|
 | `kbapi.py` | Ops `raise_flag(kind, text, atoms?, documents?, ref?)`, `mark_stale(uid, expected_rev, reason, as_of?)`, `clear_stale(uid, expected_rev, evidence, valid_as_of)`; `link_document.archive_reason`, `create_atom.archive_reasons`. `dry_run(op, reason)`: one op, rolled back. The validate report gains `warnings` (the P7 report-only gates' reports and the ops' write-layer warnings); P8 is the op violation `cross-library-target` |
-| `kb_validate_ops.py` | `OP_WRITERS`: `raise_flag` author / edit / resolve, `mark_stale` and `clear_stale` edit / resolve; raise_flag flag refs (argument checks and warnings now come from `kb_batch.py validate`) |
+| `kb_validate_ops.py` | `OP_WRITERS`: `propose_type` author / edit (refused without a `type_recogniser` rule), `raise_flag` author / edit / resolve, `mark_stale` and `clear_stale` edit / resolve; raise_flag flag refs (argument checks and warnings now come from `kb_batch.py validate`) |
 | `kb_diff.py` | `raise_flag`, `mark_stale`, `clear_stale`; `mark_contradiction` on a flagless disputed atom says the write layer adopts the dispute (and an imported edge), and a later `retract` restores the lifecycle before it |
 | `kb_disputes.py` | `decay_only` and `suggested` per uncovered row; `counts.decay_only` |
 | `kb_worklist.py` | Kind `cross-library-target` (list `cross-library-edges`): decisions `keep`, `remove`, `retarget --target <uid>` |

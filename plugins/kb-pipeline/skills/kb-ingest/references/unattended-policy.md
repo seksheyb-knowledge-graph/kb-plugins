@@ -80,6 +80,7 @@ SKILL.md §10's summary, opened with the problems and extended. In this order:
 9. Injection reports; excluded-material classes redacted, by item.
 10. Gatekeeper coverage (atoms gated; unreturned) and warn findings.
 10a. Relation proposals (§7.5): seen, mapped, tagged provisional, left tagged, flags raised; arbiter alive or not; unanswered requests.
+10b. Type proposals: item, proposed type, nearest entry type; the `kbgraph type-proposals` rows with `ready: true`. Report only: never change the contract, never resolve the flag. The arbiter rules on them in step 7.5; its `unsure` cases, of relations and entry types, are listed first in the report under **Needs your decision**.
 11. Unfinished work dirs (kb_doctor count).
 12. Anything needing the operator: quarantines, kb-edit follow-ups, open contradiction Flags for kb-resolve, uncertain transitions, possible-involvement operator-ignore cases.
 13. Last: the usage report (SKILL.md §10, "Usage report": `<run>/usage.md` verbatim, usage limits at start and end, agents by stage, grouping). A run that stopped (item 1) still ends with it. A missing usage tool is "usage limit unavailable", never a reason to stop.

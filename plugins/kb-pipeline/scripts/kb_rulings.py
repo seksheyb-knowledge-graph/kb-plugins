@@ -20,6 +20,13 @@ When no declared edge type fits a stated relation, an author writes the generic 
            operator list (``operator-review.md``) and one ``ontology-review`` flag is
            raised through the ingest batch
 
+The same arbiter rules on proposed ENTRY types (a ``propose_type`` op, ops-spec §4.31),
+with the same four words (rows and requests carry ``kind: "type"``): map (an entry type the
+library has holds it: the op is removed), create (it should be its own type: the op stays
+and the type waits for a contract change), hold (the op stays; re-asked at the threshold),
+unsure (the op stays and the question goes to the operator). ``apply`` returns every
+``unsure`` case of the work, of both kinds, as ``escalate``.
+
 Every ruling is appended to ``rulings.jsonl`` and remembered: ingest applies a ruling
 for a known ``(library, verb, from category, to category)`` without asking again.
 
@@ -85,6 +92,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import kblib  # noqa: E402
 import kbapi  # noqa: E402
+import kb_validate_ops as V  # noqa: E402
 import kb_vocab  # noqa: E402
 
 RULINGS = ("map", "create", "hold", "unsure")
@@ -189,8 +197,15 @@ def key_of(library, verb, from_category, to_category):
                      str(to_category or "?")])
 
 
-def load_rulings(paths):
-    return [r for r in kblib.read_jsonl(paths.rulings) if isinstance(r, dict) and r.get("key")]
+def load_rulings(paths, kind="edge"):
+    """Ruling rows of one kind: ``"edge"`` (relations, the rows with no ``kind``),
+    ``"type"`` (entry types), or None for all."""
+    return [r for r in kblib.read_jsonl(paths.rulings) if isinstance(r, dict) and r.get("key")
+            and (kind is None or r.get("kind", "edge") == kind)]
+
+
+def type_key(library, proposed_type):
+    return "|".join([str(library), "type", V.type_slug(proposed_type)])
 
 
 def effective(rows):
@@ -232,15 +247,18 @@ def append_operator_review(paths, row):
     p.parent.mkdir(parents=True, exist_ok=True)
     head = ""
     if not p.exists():
-        head = ("# Ontology review: relations the arbiter could not rule on\n\n"
+        head = ("# Ontology review: relations and entry types the arbiter could not rule on\n\n"
                 "One entry per `unsure` ruling (and its `ontology-review` flag). Resolve an "
                 "entry with kb-remediate: `kb_worklist.py` kind `ontology-review` drafts the "
-                "retype of the waiting edges and records the operator's ruling.\n")
+                "retype of the waiting edges and records the operator's ruling. An entry type has no "
+                "worklist: rule it with `kb_rulings.py rule --kind type`.\n")
     ex = (row.get("examples") or [{}])[0]
     cands = row.get("candidates") or []
+    title = (f"new entry type `{row.get('verb')}` (nearest {row.get('from_category')})"
+             if row.get("kind") == "type" else
+             f"`{row.get('verb')}` ({row.get('from_category')} → {row.get('to_category')})")
     lines = [
-        "", f"## {row['id']} · {row.get('library')} · `{row.get('verb')}` "
-            f"({row.get('from_category')} → {row.get('to_category')})", "",
+        "", f"## {row['id']} · {row.get('library')} · {title}", "",
         f"- Date: {row.get('at')}",
         f"- Quote: \"{_one_line(ex.get('quote') or row.get('quote') or '(no quote)')}\""
         + (f" (doc {str(ex.get('doc_id'))[:12]}, {ex.get('raw_path')})"
@@ -527,6 +545,29 @@ def scan_proposals(work, contract, client=None, files=None):
     return out, files, problems
 
 
+def scan_type_proposals(work, files):
+    """Every ``propose_type`` in an ingested ops file of ``work``, shaped like a proposal
+    (``verb`` the proposed type, ``from_category`` the nearest type)."""
+    out = []
+    for path, data in files.items():
+        if data.get("status") != "ingested":
+            continue
+        lib = data.get("library")
+        for i, op in enumerate(data.get("ops") or []):
+            if not (isinstance(op, dict) and op.get("op") == "propose_type"
+                    and op.get("proposed_type")):
+                continue
+            name = V.type_slug(op["proposed_type"])
+            out.append({"kind": "type", "item": item_of(path), "file": str(path), "index": i,
+                        "library": lib, "doc_id": data.get("doc_id"),
+                        "raw_path": data.get("raw_path"), "work": str(work), "verb": name,
+                        "from_category": op.get("nearest"), "to_category": None,
+                        "from": op.get("section"), "to": None, "section": op.get("section"),
+                        "quote": op.get("example"), "why": op.get("why"),
+                        "key": type_key(lib, name)})
+    return out
+
+
 # ------------------------------------------------------------------ queue
 
 def _read(p):
@@ -581,10 +622,10 @@ def make_request(paths, key, props, counts, why, previous=None, work=None):
     at = _iso()
     rid = "q-" + _sha(key, at, work or "")
     first = props[0]
-    req = {"id": rid, "key": key, "library": first["library"], "verb": first["verb"],
+    req = {"id": rid, "kind": first.get("kind", "edge"), "key": key, "library": first["library"], "verb": first["verb"],
            "from_category": first["from_category"], "to_category": first["to_category"],
            "examples": [{k: p.get(k) for k in ("quote", "doc_id", "raw_path", "item", "from",
-                                                 "to")}
+                                                 "to", "section", "why") if k in p}
                         for p in props[:EXAMPLES_PER_REQUEST]],
            "seen": counts or {"relations": 0, "documents": 0},
            "why": why, "previous_ruling": (previous or {}).get("id"),
@@ -606,6 +647,7 @@ def cmd_collect(args, client):
     paths = Paths(args.kb, args.ontology_dir)
     contract = Contract(client, args.vocab)
     props, files, problems = scan_proposals(work, contract, client)
+    props += scan_type_proposals(work, files)
     summary = {"cmd": "collect", "work": str(work), "proposals": len(props),
                "problems": problems}
     if not props:
@@ -615,7 +657,7 @@ def cmd_collect(args, client):
     paths.ensure()
     summary["tally_new"] = tally_add(paths, props)
     counts = tally_counts(tally_rows(paths))
-    rows = load_rulings(paths)
+    rows = load_rulings(paths, None)
     eff = effective(rows)
     run = arbiter_state(paths).get("run")
     waiting = queued(paths)
@@ -738,9 +780,10 @@ def cmd_apply(args, client):
     alive = arbiter_alive(paths)
     unanswered = wait_for(paths, rids, timeout if alive else 0)
     props, files, problems = scan_proposals(work, contract, client)
+    types = scan_type_proposals(work, files)
     summary = {"cmd": "apply", "work": str(work), "proposals": len(props),
                "arbiter_alive": alive, "unanswered": unanswered}
-    if not props:
+    if not props and not types:
         summary["changed_items"] = []
         return _emit(summary, kblib.EXIT_VACUOUS)
     rows = load_rulings(paths)
@@ -782,6 +825,36 @@ def cmd_apply(args, client):
         results.append(res)
         if kind == "unsure" and not args.no_flags and ruling is not None:
             flags.append((p, ruling))
+    # entry types: a map drops the op (an existing type holds it); the rest keep their flag
+    type_eff = effective(load_rulings(paths, "type"))
+    type_stats = {"map": 0, "create": 0, "hold": 0, "unsure": 0, "pending": 0}
+    drops, type_results = {}, []
+    for p in types:
+        ruling = type_eff.get(p["key"])
+        kind = (ruling or {}).get("ruling") or "pending"
+        cats = contract.categories(p["library"])["categories"]
+        if kind == "create" and (ruling or {}).get("type") in cats:
+            kind = "map"                        # the type entered the contract since
+        type_stats[kind] += 1
+        type_results.append({"item": p["item"], "key": p["key"], "proposed_type": p["verb"],
+                             "nearest": p["from_category"], "section": p["section"],
+                             "action": kind, "type": (ruling or {}).get("type"),
+                             "ruling_id": (ruling or {}).get("id")})
+        if kind == "map":
+            drops.setdefault(Path(p["file"]), []).append(p["index"])
+    # what the arbiter could not decide, of both kinds, for the operator
+    escalate, asked = [], set()
+    both = effective(load_rulings(paths, None))
+    for p in props + types:
+        ruling = both.get(p["key"])
+        if (ruling or {}).get("ruling") != "unsure" or ruling["id"] in asked:
+            continue
+        asked.add(ruling["id"])
+        escalate.append({"ruling_id": ruling["id"], "kind": p.get("kind", "edge"),
+                         "library": p["library"], "name": p["verb"],
+                         "from": p.get("from_category"), "to": p.get("to_category"),
+                         "quote": p.get("quote"), "candidates": ruling.get("candidates") or [],
+                         "reasoning": ruling.get("reasoning"), "item": p["item"]})
     # rewrite
     for path, edits in by_path.items():
         data = files[path]
@@ -824,6 +897,11 @@ def cmd_apply(args, client):
         data["ops"].append(op)
         changed.add(path)
         raised.append({"ruling": rid, "item": p["item"]})
+    for path, indexes in drops.items():     # last, so the indexes above stay true
+        ops = files[path]["ops"]
+        for i in sorted(indexes, reverse=True):
+            del ops[i]
+        changed.add(path)
     written = []
     if not args.dry_run:
         pre = work / "proposals" / "pre"
@@ -835,10 +913,12 @@ def cmd_apply(args, client):
             kblib.write_json(path, files[path])
             written.append(item_of(path))
     report = dict(before, applied_at=_iso(), results=results, stats=stats, flags=raised,
+                  type_results=type_results, type_stats=type_stats, escalate=escalate,
                   unanswered=unanswered, changed_items=sorted(item_of(p) for p in changed),
                   dry_run=bool(args.dry_run), problems=problems)
     if not args.dry_run:
         kblib.write_json(work / "proposals.json", report)
+    summary.update(type_stats=type_stats, escalate=escalate)
     summary.update(stats=stats, flags=len(raised), changed_items=report["changed_items"],
                    restage=bool(changed) and not args.dry_run, dry_run=bool(args.dry_run))
     return _emit(summary, kblib.EXIT_OK)
@@ -895,13 +975,37 @@ def creates_used(rows, run):
                and r.get("arbiter_run") == run)
 
 
+def build_type_packet(paths, req, contract):
+    lib = req["library"]
+    st = arbiter_state(paths)
+    limit = int(st.get("max_creates") or paths.max_creates)
+    used = creates_used(load_rulings(paths, None), st.get("run"))
+    cats = contract.categories(lib)
+    rows = load_rulings(paths, "type")
+    provisional = [r for r in rows if r.get("ruling") == "create" and r.get("library") == lib
+                   and r.get("type") not in cats["categories"]]
+    return {
+        "request": req, "library": lib, "categories": cats,
+        "vocabulary_readable": bool(cats["categories"]),
+        "type_recogniser": (contract.manifest(lib) or {}).get("type_recogniser"),
+        "provisional_types": [{k: r.get(k) for k in ("type", "definition", "nearest", "id")}
+                              for r in provisional],
+        "rulings": [{k: r.get(k) for k in ("id", "at", "library", "verb", "ruling", "type",
+                                           "reasoning", "nearest", "source")} for r in rows],
+        "creates": {"used": used, "limit": limit, "left": max(0, limit - used)},
+        "hold_threshold": paths.hold,
+    }
+
+
 def build_packet(paths, req, contract):
+    if req.get("kind") == "type":
+        return build_type_packet(paths, req, contract)
     lib = req["library"]
     rows = load_rulings(paths)
     st = arbiter_state(paths)
     run = st.get("run")
     limit = int(st.get("max_creates") or paths.max_creates)
-    used = creates_used(rows, run)
+    used = creates_used(load_rulings(paths, None), run)
     vocab_names = contract.vocabulary_names(lib) or []
     provisional = [r for r in rows if r.get("ruling") == "create" and r.get("library") == lib
                    and r.get("type") not in vocab_names]
@@ -941,6 +1045,33 @@ def cmd_next(args, client):
     return _emit({"cmd": "next", "request": None}, kblib.EXIT_VACUOUS)
 
 
+def validate_type_ruling(r, packet):
+    """``validate_ruling`` for an entry-type request."""
+    errs = []
+    kind = r.get("ruling")
+    if not isinstance(r.get("reasoning"), str) or not r["reasoning"].strip():
+        errs.append("reasoning is required")
+    cats = packet.get("categories", {}).get("categories") or []
+    prov = [v["type"] for v in packet.get("provisional_types") or []]
+    t = r.get("type")
+    if kind == "map" and t not in cats + prov:
+        errs.append(f"map: type {t!r} is not an entry type of {packet['library']}")
+    if kind == "create":
+        if not isinstance(t, str) or V.type_slug(t) != t:
+            errs.append("create: type must be a lower-case hyphenated name")
+        elif t in cats or t in prov:
+            errs.append(f"create: {t!r} already exists; rule map")
+        if r.get("nearest") not in cats:
+            errs.append("create: nearest must name an existing entry type")
+        for f in ("why_not_nearest", "definition"):
+            if not isinstance(r.get(f), str) or not r[f].strip():
+                errs.append(f"create: {f} is required")
+    if kind == "unsure" and r.get("candidates") is not None and not isinstance(
+            r.get("candidates"), list):
+        errs.append("unsure: candidates must be a list")
+    return errs
+
+
 def _cat(name):
     return str(name).split(":", 1)[0]
 
@@ -953,6 +1084,8 @@ def validate_ruling(r, packet):
     kind = r.get("ruling")
     if kind not in RULINGS:
         return [f"ruling must be one of {list(RULINGS)}"]
+    if packet["request"].get("kind") == "type":
+        return validate_type_ruling(r, packet)
     if not isinstance(r.get("reasoning"), str) or not r["reasoning"].strip():
         errs.append("reasoning is required")
     req = packet["request"]
@@ -1038,8 +1171,9 @@ def cmd_answer(args, client):
             summary["error"] = f"cannot read the ruling: {e}"
             return _emit(summary, kblib.EXIT_FAIL)
     errs = validate_ruling(ruling, packet)
-    rows = load_rulings(paths)
-    if not errs and ruling.get("ruling") == "map":
+    rows = load_rulings(paths, None)
+    is_type = req.get("kind") == "type"
+    if not errs and not is_type and ruling.get("ruling") == "map":
         st_pair = map_pair_status(Contract(client, args.vocab), rows, req["library"],
                                   ruling.get("type"), req.get("from_category"),
                                   req.get("to_category"), bool(ruling.get("flip")))
@@ -1068,10 +1202,12 @@ def cmd_answer(args, client):
            "source": "arbiter", "arbiter_run": run, "request": req["id"],
            "seen": req.get("seen"), "examples": req.get("examples"),
            "quote": ((req.get("examples") or [{}])[0]).get("quote")}
+    if is_type:
+        row["kind"] = "type"
     for k in RULING_KEYS + ("capped", "proposed_create"):
         if k in ruling:
             row[k] = ruling[k]
-    if row["ruling"] == "create":
+    if row["ruling"] == "create" and not is_type:
         row.setdefault("role", "generic")
         row.setdefault("flip", False)
     row = record_ruling(paths, row)
@@ -1117,10 +1253,18 @@ def cmd_status(args, client):
 
 def cmd_rule(args, client):
     paths = Paths(args.kb, args.ontology_dir)
-    key = key_of(args.library, args.verb, args.from_category, args.to_category)
-    row = {"key": key, "library": args.library, "verb": norm_verb(args.verb),
+    is_type = args.kind == "type"
+    if not is_type and not (args.from_category and args.to_category):
+        return _emit({"cmd": "rule", "error": "a relation ruling needs --from and --to"},
+                     kblib.EXIT_FAIL)
+    key = type_key(args.library, args.verb) if is_type else \
+        key_of(args.library, args.verb, args.from_category, args.to_category)
+    row = {"key": key, "library": args.library,
+           "verb": V.type_slug(args.verb) if is_type else norm_verb(args.verb),
            "from_category": args.from_category, "to_category": args.to_category,
            "ruling": args.ruling, "reasoning": args.reason, "source": "operator"}
+    if is_type:
+        row["kind"] = "type"
     if args.type:
         row["type"] = args.type
     if args.flip:
@@ -1149,8 +1293,14 @@ def ruling_report(paths, library, since=None):
     by = {k: [] for k in RULINGS}
     for r in eff.values():
         by[r["ruling"]].append(r)
-    pending = [q for q in queued(paths).values() if q.get("library") == library]
-    return {"library": library, "at": _iso(), "since": since, "rulings": len(rows),
+    pending = [q for q in queued(paths).values()
+               if q.get("library") == library and q.get("kind", "edge") == "edge"]
+    types = [r for r in effective(load_rulings(paths, "type")).values()
+             if r.get("library") == library
+             and (since is None or str(r.get("at") or "") >= since)]
+    return {"entry_types": [{k: r.get(k) for k in ("id", "verb", "ruling", "type",
+                                                  "definition", "reasoning")} for r in types],
+            "library": library, "at": _iso(), "since": since, "rulings": len(rows),
             "keys": len(eff),
             "counts": {k: len(v) for k, v in by.items()},
             "created": [{k: r.get(k) for k in ("id", "type", "definition", "direction",
@@ -1201,6 +1351,10 @@ def report_md(rep):
     out += ["", "## Requests not yet answered", ""]
     out += [f"- `{q['verb']}` ({q['from_category']} → {q['to_category']}) since "
             f"{q['requested_at']} [{q['id']}]" for q in rep["pending_requests"]] or ["None."]
+    out += ["", "## Entry types", ""]
+    out += [f"- `{r['verb']}`: {r['ruling']}" + (f" `{r['type']}`" if r.get("type") else "")
+            + f". {_one_line(r.get('reasoning'), 200)} [{r['id']}]"
+            for r in rep.get("entry_types") or []] or ["None."]
     return "\n".join(out) + "\n"
 
 
@@ -1277,8 +1431,10 @@ def _parser():
     p = sub.add_parser("rule")
     p.add_argument("--library", required=True)
     p.add_argument("--verb", required=True)
-    p.add_argument("--from", dest="from_category", required=True)
-    p.add_argument("--to", dest="to_category", required=True)
+    p.add_argument("--kind", choices=("edge", "type"), default="edge",
+                   help="type: a ruling on a proposed entry type (--verb names it)")
+    p.add_argument("--from", dest="from_category")
+    p.add_argument("--to", dest="to_category")
     p.add_argument("--ruling", choices=RULINGS, required=True)
     p.add_argument("--type")
     p.add_argument("--flip", action="store_true")

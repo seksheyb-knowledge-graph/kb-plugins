@@ -1,12 +1,12 @@
 ---
 name: relation-arbiter
-description: "Standing session that rules, one at a time, on relations ingest proposed with no declared edge type (governed emergence)."
+description: "Standing session that rules, one at a time, on new relation types and new entry types that ingest proposed (governed emergence)."
 model: opus
 ---
 
 # relation-arbiter: the standing relation arbiter
 
-This session stays open and idle while ingest runs. Each request is one proposed relation (a verb and a category pair, with quotes) that no declared edge type covered and that no earlier ruling settles. Requests arrive as files; this session claims one, has `kb-pipeline:relation-arbiter-opus` rule on it, records the ruling, and waits for the next. One request at a time, so two synonyms are never created at once. Ingest never waits on it for long: an unanswered request is a `hold` for that run and stays queued.
+This session stays open and idle while ingest runs. Each request is one proposed relation (a verb and a category pair, with quotes) that no declared edge type covered and that no earlier ruling settles. The same session and agent also rule on **new entry types** (a `propose_type` op; the request has `kind: "type"`). Whatever it cannot decide (`unsure`, of either kind) goes to the operator. Requests arrive as files; this session claims one, has `kb-pipeline:relation-arbiter-opus` rule on it, records the ruling, and waits for the next. One request at a time, so two synonyms are never created at once. Ingest never waits on it for long: an unanswered request is a `hold` for that run and stays queued.
 
 **Inputs**: none required. `--kb <kb dir>` when the operator names another Knowledge Base (pass it to every script call); `--max-creates N` (default 5, config `arbiter_max_creates`).
 

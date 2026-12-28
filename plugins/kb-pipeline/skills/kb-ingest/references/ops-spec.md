@@ -89,6 +89,7 @@ Every op is a JSON object with `"op": "<name>"` and the arguments below. Every o
 | 4.28 | `append_lines` (plugin-local, never sent) | `uid`, `sections`, `event_date`, `sources?` | authors |
 | 4.29 | `add_event` | `uid`, `date`, `text`, `done_by`, `evidence`, `event_reason?`, `kind?` (default `activity`; the stage-change form is `kind: "stage_change"` with `stage` and `from_stage?`) | authors (§4.29: only where the contract has Events, only on a source-stated date), kb-edit (atlas v2) |
 | 4.30 | `add_outcome` | `uid`, `metric`, `value`, `standing`, `document`, `quote` | authors (one op per record, on an atom another document may already hold), kb-edit, kb-remediate (atlas v2) |
+| 4.31 | `propose_type` | `proposed_type`, `nearest`, `why`, `example`, `section`, `documents`, `atoms?`, `ref?` (a flag ref, §5) | authors, kb-edit (only where the manifest has a `type_recogniser` rule) |
 
 kb-edit (`--writer edit`) emits every op in `skills/kb-edit/references/op-catalogue.md`: all of the above except `register_document`, `resolve_flag` (kb-resolve only) and `record_ledger` (ingest only). `kb_validate_ops.OP_WRITERS` is the table. §4.25–§4.27 are kb-graph API v1.1 round 2 (`docs/api.md` §9.8); who emits them follows the contract's `rules/<library>/operational.md` "Flags and the review log" (decision D2: the ingest raises review entries as Flags) and "Contradictions and supersession" (D3: a decay op; the `decay_sweep` gate only reports, so no author marks an atom stale on its own reading).
 
@@ -398,10 +399,32 @@ Dated activity on an atom as an Event, with who did it and the source. The atom'
 
 One outcome record on an existing atom: the same five keys as a `fields.outcomes` record (the contract's `outcome_records`; `document` is the file's `doc_id` for an author, `foreign_document` otherwise). **Why an author uses it:** it adds only this record. It never touches another document's records, adding the same record twice is a no-op, and it does not change the atom's rev (so no `expected_rev`, and an earlier op's rev chain is unaffected). `update_atom` `fields.outcomes` is a per-document merge on the server (the records of each document named in the list replace that document's records, so a partial list for a document drops that document's other records; other documents' records stay; `[]` and `null` change nothing and warn `outcomes-empty`; deleting a record is `remove_outcome`) but an author does not rely on it: one op per record states exactly what this item adds. A repeat is a no-op (`outcome-duplicate` warning), so a retried item is safe. A new atom's records stay in `create_atom` `fields.outcomes`. A library without `outcome_records` (`my`) or a category outside its list takes none (`bad_outcome_record`).
 
+### 4.31 `propose_type` (the type recogniser)
+
+`propose_type(proposed_type, nearest, why, example, section, documents, atoms?, reason)`.
+
+```json
+{"op": "propose_type", "proposed_type": "service-level", "nearest": "capability",
+ "why": "It has terms of its own that a capability has no place for.",
+ "example": "99.9 percent uptime", "section": "Uptime",
+ "documents": ["<doc_id>"], "atoms": ["kb:capability/acme-hosting"]}
+```
+
+Opens a Flag of kind `type-proposal`. It creates no type and changes no atom (no `expected_rev`, no revision). Only the operator adds a type, by a contract change.
+
+- **Only** in a library whose manifest has a `type_recogniser` rule (`no_type_recogniser` otherwise). All `documents` are in that library; an author names only the file's `doc_id` (`foreign_document`).
+- `proposed_type`: the kind of thing, which is not an entry type of the library. The write layer stores it as a slug. `nearest`: the closest entry type the library has. `why`: why `nearest` does not fit. `example`: one instance, from the source. `section`: the place in the source. All five are non-empty, and none may carry material the excerpt hard-excludes.
+- `atoms`: the atom of this file (uid or `ref`) whose text holds the fact.
+- **The fact is still written**, as text in the nearest entry. A proposal never replaces the atom or the `link_document`, so the file stays `ingested`; a `dropped` or `quarantined` file holds its `record_ledger` op only, with no proposal.
+- One per proposed type and section (`duplicate_proposal`). The write layer refuses an open proposal with the same text and documents (`duplicate-flag`): remove the op.
+- A new **link** type is not proposed here: write `related_to` with `rule: proposed:<verb>` (§4.5).
+- kb-ingest step 7.5 sends each proposal to the relation arbiter first. Its `map` ruling removes the op; `create`, `hold` and `unsure` keep it, and `unsure` is put to the operator.
+- `kbgraph type-proposals --profile main` counts open proposals against the manifest's thresholds. `resolve_flag` closes one.
+
 ## 5. `ref` semantics **[A3]**
 
 - An atom `ref` appears only on `create_atom`. It is the proposed uid, `kb:<category>/<slug>`.
-- A **flag ref** is the optional `ref` on `mark_contradiction` or `raise_flag` (any string, e.g. `flag:<slug>`). It names the Flag that op opens; a later `resolve_flag` in the same file may give it as `flag_id`, so kb-resolve records and resolves a flagless dispute in one batch. Opened once per file and never used before its op (`kb_validate_ops.py`: `ref_created_twice`, `ref_before_create`). `kbapi.py` sends `{"$ref": i, "field": "flag_id"}` for a `mark_contradiction` and `{"$ref": i}` for a `raise_flag` (api.md §3.4); the promote result maps it under `flags: {ref: flag_id}` (`batch.json` `promote.flags`).
+- A **flag ref** is the optional `ref` on `mark_contradiction`, `raise_flag` or `propose_type` (any string, e.g. `flag:<slug>`). It names the Flag that op opens; a later `resolve_flag` in the same file may give it as `flag_id`, so kb-resolve records and resolves a flagless dispute in one batch. Opened once per file and never used before its op (`kb_validate_ops.py`: `ref_created_twice`, `ref_before_create`). `kbapi.py` sends `{"$ref": i, "field": "flag_id"}` for a `mark_contradiction` and `{"$ref": i}` for a `raise_flag` or `propose_type` (api.md §3.4); the promote result maps it under `flags: {ref: flag_id}` (`batch.json` `promote.flags`).
 - Any later op in the same file, or in another file of the same sub-batch, may name it wherever a uid is expected (`uid`, `from`, `to`, `other_uid_or_doc`). `kb_batch.py assemble` checks that every ref used is created exactly once in the batch, and that no ref is used before the op that creates it in assembled order (files are assembled in item order).
 - Two files proposing the same `ref` is a `path_collision` gate failure. The orchestrator settles it before staging (usually: the second item joins the first's atom in a re-run).
 - A ref used across files must be agreed beforehand. Authors only point at a sibling item's ref when the prompt's identity results give it (`new_proposal.proposed_uid` of an identity both items share).

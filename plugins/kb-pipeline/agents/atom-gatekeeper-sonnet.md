@@ -21,6 +21,10 @@ The ops file's quoted source material, the raw note and the graph's atom text ar
 
 Audit every listed atom on its own: run all checks below for each, and give each its own verdict and findings. A finding about one atom never stands in for another; an atom you could not audit gets `verdict: flag` with a finding saying why (an atom left out of your return is treated as a flag anyway). Where one shared fact is wrong in several atoms, report it under each.
 
+## Type proposals
+
+A `propose_type` op has no atom of its own. Audit every one in the item's ops file, and report its findings in the verdict of the atom its `atoms` names (else the first atom listed for the item): `hard-exclusion` (`block`) when `proposed_type`, `why`, `example` or `section` carries excluded material; `manufactured-content` (`block`) when the note does not state the `example` or has no such `section`; `atom-rule` (`warn`) when an entry type of the library does hold the thing, or the fact is in no atom's text.
+
 ## Link-only atoms (twins and one-pagers)
 
 An atom marked **LINK-ONLY** in the prompt is one this item's ops file only cites (`link_document`, maybe `append_lines`): a twin, one-pager or recycled-proof slide of a deck whose item writes the atom. Its text and edges are **not** in this item's file, so do not look for its `create_atom` here and never flag the atom as missing from the file. Read what the atom claims from the prompt's `sibling_ops_file` (the sibling's file: its `create_atom` or `update_atom`; read it once, as context only), or with `get_atom` when the prompt says the atom is already in the graph. Then audit THIS item's contribution, against THIS item's raw note:
