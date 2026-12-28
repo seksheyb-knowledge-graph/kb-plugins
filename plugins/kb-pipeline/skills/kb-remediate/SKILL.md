@@ -6,7 +6,7 @@ model: opus
 
 # kb-remediate — remediation batches for the knowledge graph
 
-kb-remediate works Session 1's remediation worklists: retyping the RELATED_TO edges left after the import, confirming or undoing inferred entity merges, the importer's other entity-review cases, atoms whose libraries got mixed, atom text that names another library's raw folder, and imported sd-artefacts edges the P8 rule now refuses. It is wiki-remediate for the graph. It **rewires live edges and entities**, so it never promotes on its own: **both checkpoints are always human**, whatever any other skill's auto-promote policy says.
+kb-remediate works Session 1's remediation worklists: retyping the RELATED_TO edges left after the import, confirming or undoing inferred entity merges, the importer's other entity-review cases, atoms whose libraries got mixed, atom text that names another library's raw folder, documents flagged as filed in the wrong raw folder, and imported sd-artefacts edges the P8 rule now refuses. It is wiki-remediate for the graph. It **rewires live edges and entities**, so it never promotes on its own: **both checkpoints are always human**, whatever any other skill's auto-promote policy says.
 
 `<kb>` is `Knowledge Base/kb` (`kblib.kb_dir()`). `<scripts>` is `${CLAUDE_PLUGIN_ROOT}/scripts`. MCP tools are the read tools of the server named by the config's required `mcp_server` (`mcp__<name>__*`, `<name>` from the preflight below). Op names and arguments are those of `skills/kb-ingest/references/ops-spec.md`; files have no raw note behind them (§2.1: `raw_path` null, `status: "edited"`).
 
@@ -18,7 +18,7 @@ Follow `${CLAUDE_PLUGIN_ROOT}/references/mcp-preflight.md` before any other step
 
 One of:
 
-- a worklist kind: `retype`, `inferred-merges`, `entity-review`, `mixed-atoms`, `cross-library-text`, `cross-library-edges`, `recheck-failing-atoms` (optionally a filter the operator states, e.g. "the client → methodology group" or "the 40 inferred merges whose rule is `name:client-client`");
+- a worklist kind: `retype`, `inferred-merges`, `entity-review`, `mixed-atoms`, `cross-library-text`, `cross-library-edges`, `recheck-failing-atoms`, `misfiled-documents` (optionally a filter the operator states, e.g. "the client → methodology group" or "the 40 inferred merges whose rule is `name:client-client`");
 - item ids from a worklist (16 hex characters);
 - the worklist and flag rows of kb-doctor `--full`. Match each candidate to its worklist item with `kb_worklist.py list` (by uid, eid or category pair). A candidate with no item is not remediated here: say so, and point to kb-edit for a one-off change.
 
@@ -126,6 +126,7 @@ The work dir and close record name (`rem-<date>-<letter>`), the write-layer batc
 | `mixed-atoms` | 0 mixed; 52 shared-document atoms (informational) | A mixed atom: split by library — one `create_atom` per library part (re-authored, step 4), outgoing edges copied to each part, inbound edges re-pointed to the part of the source's library, then `retire_atom` on the original, all in one batch. Shared-document atoms are not defects (visible in both libraries); plan one only when the operator asks (`--decision split`) |
 | `cross-library-edges` (kind `cross-library-target`) | 47 (API v1.1 P8, `recheck` under contract 1.1.0: imported wiki-team edges from sd-artefacts-only atoms to `[sales, sd-artefacts]` atoms; RELATED_TO 39, IMPLEMENTS 4, EXTENDS 3, USES 1) | New such edges are refused (`cross-library-target`); these predate the rule. Per edge, from both atoms and their Documents: `--decision keep` (no op; the target cites a document stored in both libraries, so nothing sales-only is exposed; the item stays on rebuilt lists), `remove` (its `remove_edge` draft; not when it is the source's last outgoing edge, which the write layer refuses: the plan warns), or `retarget --target <uid>` (`remove_edge` + `add_edge` of the same type to an sd-artefacts-only atom; `needs_review` asks you to check the new target carries the relation). `plan` re-reads the edge: gone is exit 1, a target now sd-artefacts-only is exit 3 (mark it `keep`) |
 | `recheck-failing-atoms` (kind `recheck-failing-atom`) | 124 (snapshot of `kbgraph recheck --json` on 4 Dec, contract 1.3.0; not rebuilt by `refresh`) | No drafts: `plan` exits 3. Fix the atom through kb-edit (`update_atom` with the live `expected_rev`), then `mark` the item; `--decision leave` when unsure |
+| `misfiled-documents` (kind `misfiled-document`) | none on 2 Dec (documents flagged with `set_misfiled`) | Listed only: `plan` exits 3. This skill moves no raw note and has no op that clears the flag: report the file, the reason and the expected folder to the operator. `--decision leave` closes the item here; the flag stays in the graph |
 | `cross-library-text` | 2 (Fabrikam, sd-artefacts) | `update_atom` rewriting each section (or field) that quotes a sales raw path, through the plan's patch, which holds the current text: rewrite the passage without the out-of-library path, keep everything else verbatim. Re-check after promote: `kbgraph export --audience sd-artefacts --wipe` exits 0 when both are fixed (the operator runs it) |
 
 ## Known gaps

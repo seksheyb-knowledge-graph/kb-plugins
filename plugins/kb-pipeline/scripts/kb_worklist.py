@@ -17,8 +17,13 @@ kb-remediate ops file (docs/design.md §7, assumption A13).
     list, plan, mark: [--ontology-dir <dir>] [--ontology-only]
 
 The worklists are written read-only by kb-graph (``kbgraph worklists build`` and
-``kbgraph retype worklist``): ``mixed-atoms``, ``inferred-merges``, ``entity-review``
-and ``retype`` as ``.jsonl``, plus the hand-written ``cross-library-text.md`` and
+``kbgraph retype worklist``): ``mixed-atoms``, ``inferred-merges``, ``entity-review``,
+``misfiled-documents`` and ``retype`` as ``.jsonl`` (``misfiled-documents``: Documents
+flagged with ``set_misfiled``; items ``{id, kind: "misfiled-document", status, doc_id,
+file_name, reason, flagged_at, expected_folder, locations, actions}``, no
+``suggested_action``; the raw note is moved outside this plugin, which has no
+``set_misfiled`` op, so ``plan`` has nothing to draft, exit 3; or ``--decision leave``),
+plus the hand-written ``cross-library-text.md`` and
 ``cross-library-edges.jsonl`` (API v1.1 §9.8 P8: imported edges ``recheck`` reports as
 ``cross-library-target``; items ``{id, kind: "cross-library-target", status, edge_id,
 type, from_uid, from_title, to_uid, to_title, to_libraries, actions}``, no
@@ -149,6 +154,7 @@ LIST_KINDS = {
     "mixed-atoms": ("mixed-atom", "shared-document-atom"),
     "inferred-merges": ("inferred-merge",),
     "entity-review": ("entity-review",),
+    "misfiled-documents": ("misfiled-document",),
     "retype": ("retype",),
     "cross-library-text": ("cross-library-text",),
     "cross-library-edges": ("cross-library-target",),
@@ -163,6 +169,8 @@ KIND_KEYS = {
                              "cited_libraries", "parts", "informational"),
     "inferred-merge": ("eid", "name", "entity_kind", "rules", "facets", "evidence"),
     "entity-review": ("reason", "detail", "atoms", "eids"),
+    "misfiled-document": ("doc_id", "file_name", "reason", "flagged_at", "expected_folder",
+                          "locations"),
     "retype": ("source", "target", "libraries", "count", "proposed_type", "proposal_status",
                "confidence", "examples"),
     "cross-library-text": ("uid", "mentions"),
@@ -174,7 +182,8 @@ KIND_KEYS = {
                         "candidates", "reasoning", "quote", "seen"),
 }
 # Kinds whose items carry no suggested_action (the decision note is an action entry)
-NO_SUGGESTED_ACTION = ("cross-library-target",)
+MISFILED_KIND = "misfiled-document"
+NO_SUGGESTED_ACTION = ("cross-library-target", MISFILED_KIND)
 # Kinds whose items carry no ``actions`` (a ``recheck --json`` snapshot: no drafts)
 NO_ACTIONS = ("recheck-failing-atom",)
 RECHECK_KIND = "recheck-failing-atom"
@@ -295,12 +304,19 @@ def check_item(item, list_name=None):
     if not isinstance(item.get("actions", []), list):
         raise ShapeError(f"item {item['id']!r}: actions is not a list")
     for a in item.get("actions", []):
-        if kind in NO_SUGGESTED_ACTION and isinstance(a, dict) and set(a) == {"note"} \
+        if kind == CROSS_EDGE_KIND and isinstance(a, dict) and set(a) == {"note"} \
                 and isinstance(a["note"], str):
             continue        # the decision note kb-graph puts among the actions
         if not isinstance(a, dict) or "op" not in a or "args" not in a or \
                 set(a) - {"op", "args", "when"}:
             raise ShapeError(f"item {item['id']!r}: an action is not {{op, args, when?}}")
+        if kind == MISFILED_KIND:
+            args = a["args"]
+            if a["op"] != "set_misfiled" or not isinstance(args, dict) \
+                    or set(args) != {"doc_id", "misfiled", "reason"}:
+                raise ShapeError(f"item {item['id']!r} ({kind}): the draft is not set_misfiled "
+                                 "{doc_id, misfiled, reason}")
+            continue        # read only: the plugin has no set_misfiled op
         translate_args(a["op"], a["args"])
     return item
 
@@ -309,12 +325,17 @@ def suggested_action(item):
     """The item's ``suggested_action``, or its decision note (``cross-library-target``)."""
     if item.get("suggested_action"):
         return item["suggested_action"]
+    if item["kind"] == MISFILED_KIND:
+        folder = item.get("expected_folder") or "the right folder"
+        return f"move the raw note to {folder}, then clear the flag (not done by this plugin)"
     return next((a["note"] for a in item.get("actions") or []
                  if isinstance(a, dict) and set(a) == {"note"}), None)
 
 
 def op_actions(item):
-    """The item's ``{op, args, when?}`` drafts (notes left out)."""
+    """The item's ``{op, args, when?}`` drafts this plugin can plan (notes left out)."""
+    if item.get("kind") == MISFILED_KIND:
+        return []
     return [a for a in item.get("actions") or [] if isinstance(a, dict) and "op" in a]
 
 
@@ -441,6 +462,8 @@ def _label(item):
     k = item["kind"]
     if k in ("mixed-atom", "shared-document-atom", "cross-library-text", RECHECK_KIND):
         return item["uid"]
+    if k == MISFILED_KIND:
+        return item["file_name"] or item["doc_id"]
     if k == "inferred-merge":
         return item["eid"]
     if k == "entity-review":
@@ -614,6 +637,9 @@ class Planner:
             return self.plan_cross_edge()
         if kind == ONTOLOGY_KIND:
             return self.plan_ontology()
+        if kind == MISFILED_KIND:
+            raise NothingToPlan(f"{_label(self.item)}: {suggested_action(self.item)}; or close "
+                                "the item with --decision leave")
         if kind == RECHECK_KIND:
             raise NothingToPlan(f"{self.item['uid']}: a recheck snapshot item carries no "
                                 "drafts; fix the atom with kb-edit (update_atom, the live "
