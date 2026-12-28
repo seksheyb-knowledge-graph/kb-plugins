@@ -218,9 +218,10 @@ class AliasIndex:
     remembers which field of which Entity produced it (``sources``), and a key that is
     one Entity's alias and another Entity's name or title is an ``alias_collision``."""
 
-    def __init__(self, table, guards=None):
+    def __init__(self, table, guards=None, isolated=()):
         if not isinstance(table, list):
             raise ValueError("alias table must be a JSON list")
+        self.isolated, self._scoped = set(isolated), {}
         self.rows = [r for r in table if isinstance(r, dict) and r.get("eid")]
         self.eids = {r["eid"] for r in self.rows}
         self.kinds = {r.get("kind") for r in self.rows if r.get("kind")}
@@ -241,6 +242,18 @@ class AliasIndex:
                 self._add(g["eid"], field, n)
         self.collisions = self._collisions()
         self.collision_keys = {c["key"] for c in self.collisions}
+
+    def scoped(self, library):
+        """The index a name of ``library`` is matched against (``kblib.scope_alias_rows``):
+        this index itself when no library is isolated. A non-identity guard carries no
+        library, so an isolated library has none (the write layer still checks its own)."""
+        if not self.isolated:
+            return self
+        if library not in self._scoped:
+            self._scoped[library] = AliasIndex(
+                kblib.scope_alias_rows(self.rows, library, self.isolated),
+                None if library in self.isolated else self.guards)
+        return self._scoped[library]
 
     def _add(self, eid, field, n):
         k = norm(n)
@@ -725,7 +738,8 @@ def cmd_prepass(a):
         Path(a.alias_table).with_name("alias-guards.json")
     if a.alias_guards and not gp.is_file():
         raise InputMissing(f"missing {gp}")
-    idx = AliasIndex(load_json(a.alias_table), load_json(gp) if gp.is_file() else None)
+    idx = AliasIndex(load_json(a.alias_table), load_json(gp) if gp.is_file() else None,
+                     kblib.isolated_libraries())
     tools = load_nonentities(PLUGIN_DIR / "references" / "identity-nonentities.default.json",
                              kb / kblib.STATE_DIRNAME / "identity-nonentities.json")
     cache, _ = load_cache(kb)
@@ -753,7 +767,9 @@ def cmd_prepass(a):
     resolved, pending, hints, reasked = [], {}, {}, []
     entries = cache.get("entries", {})
     carry = carried_rows(a.work if getattr(a, "work", None) else Path(a.out).parent)
+    full = idx
     for (lib, name), ms in mentions.items():
+        idx = full.scoped(lib)
         row, sq = None, None
         hit = idx.exact(name)
         if hit:
@@ -809,11 +825,12 @@ def cmd_prepass(a):
         else:
             pending.setdefault(lib, {})[name] = ms
 
+    idx = full
     folded, batches, agent_names = {}, [], 0
     for lib in kblib.libraries():
         if lib not in pending:
             continue
-        f, reps, groups = _agent_groups(pending[lib], idx)
+        f, reps, groups = _agent_groups(pending[lib], idx.scoped(lib))
         if f:
             folded[lib] = f
         for r in reps:
@@ -863,18 +880,30 @@ def _eid_kind(eid):
     return eid[4:].split("/", 1)[0] or None
 
 
+def isolated_ref(uid, library, isolated):
+    """A new Entity's ref in an isolated library ends ``-<library>``: the same name may be an
+    atom of another library, and a ref that equals an existing uid fails ``path_collision``."""
+    lib = re.sub(r"[^a-z0-9-]+", "-", str(library).lower()).strip("-")
+    if library not in isolated or str(uid).endswith(f"-{lib}"):
+        return uid
+    return f"{uid}-{lib}"
+
+
 def validate_row(r, idx):
     """None when the row is valid (and normalised in place), else the reason."""
     if not isinstance(r, dict) or not r.get("name"):
         return "row without a name"
     if r.get("library") not in kblib.libraries():
         return f"invalid library {r.get('library')!r}"
+    kinds = idx.kinds                      # every library's, before the library scope
+    everywhere, isolated = idx.eids, idx.isolated
+    idx = idx.scoped(r["library"])
     res = r.get("resolution")
     if res not in RESOLUTIONS - {"non-entity"}:
         return f"invalid resolution {res!r}"
     if res == "existing":
         eid = r.get("eid")
-        if eid not in idx.eids and _eid_kind(eid) and _eid_kind(eid) not in idx.kinds:
+        if eid not in everywhere and _eid_kind(eid) and _eid_kind(eid) not in kinds:
             # D9: an existing Entity of a kind the alias table does not carry (a case
             # study, a product) is not an identity: no facet is attached, and the author
             # links to its atom as a neighbour. Recorded, not refused.
@@ -886,6 +915,9 @@ def validate_row(r, idx):
             r.pop("uid", None)
             r.pop("new_proposal", None)
             return None
+        if eid not in idx.eids and eid in everywhere:
+            return (f"{eid} has no facet the {r['library']} library may share (an isolated "
+                    "library shares no Entity with another): answer new or a no-atom verdict")
         if eid not in idx.eids:
             return ("existing without an eid that is in the alias table (an Entity created "
                     "after the table was built: rebuild the table and pass it with "
@@ -908,6 +940,7 @@ def validate_row(r, idx):
             return "new without a proposed_uid of the form kb:<category>/<slug>"
         if not np_.get("kind") or not np_.get("evidence"):
             return "new without kind and evidence"
+        np_["proposed_uid"] = isolated_ref(np_["proposed_uid"], r["library"], isolated)
     else:
         r.pop("new_proposal", None)
     return None
@@ -915,7 +948,8 @@ def validate_row(r, idx):
 
 def cmd_merge(a):
     pre = load_json(a.prepass)
-    idx = AliasIndex(merged_alias_rows([a.alias_table] + list(a.extra_alias_table or [])))
+    idx = AliasIndex(merged_alias_rows([a.alias_table] + list(a.extra_alias_table or [])),
+                     isolated=kblib.isolated_libraries())
     ask = [n for b in pre.get("batches") or [] for n in b["names"]]
     asked_libs = {}
     for n in ask:
@@ -1194,8 +1228,8 @@ def _alias_index_for(a):
             raise InputMissing(f"missing {p}")
         if not extra:
             return None
-        return AliasIndex(merged_alias_rows(extra))
-    return AliasIndex(merged_alias_rows([p] + extra))
+        return AliasIndex(merged_alias_rows(extra), isolated=kblib.isolated_libraries())
+    return AliasIndex(merged_alias_rows([p] + extra), isolated=kblib.isolated_libraries())
 
 
 def override_proposal(name, uid, old=None):
@@ -1250,10 +1284,10 @@ def apply_overrides(ident, over, idx):
             if idx is None:
                 raise InputMissing("an existing override needs the alias table "
                                    "(--alias-table, or <work>/packs/alias-table.json)")
-            if eid not in idx.eids:
+            if eid not in idx.scoped(lib).eids:
                 raise ValueError(f"override {lib}:{name}=existing:{eid}: {eid} is not in "
                                  "the alias table")
-            r.update(resolution="existing", eid=eid, uid=idx.facet_in(eid, lib))
+            r.update(resolution="existing", eid=eid, uid=idx.scoped(lib).facet_in(eid, lib))
             r.pop("new_proposal", None)
         elif res == "new":
             old = r.get("new_proposal") if r.get("resolution") == "new" else None

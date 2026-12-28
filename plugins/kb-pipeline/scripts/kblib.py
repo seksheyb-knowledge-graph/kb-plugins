@@ -503,6 +503,45 @@ def load_manifest(library, config=None, client=None):
     return data
 
 
+def isolated_libraries(config=None, client=None, manifests=None):
+    """The libraries whose manifest sets ``edge_rules.isolated: true``: such a library links
+    to no other library and shares no Entity with one. ``manifests`` ({library: manifest}),
+    when given, is used as read; else each manifest is loaded. A library whose manifest
+    cannot be read counts as not isolated (the write layer still refuses a link)."""
+    out = set()
+    for lib in libraries(config):
+        if manifests is not None:
+            m = manifests.get(lib)
+        else:
+            try:
+                m = load_manifest(lib, config, client=client)
+            except Exception:
+                m = None
+        rules = (m or {}).get("edge_rules")
+        if isinstance(rules, dict) and rules.get("isolated") is True:
+            out.add(lib)
+    return out
+
+
+def scope_alias_rows(rows, library, isolated):
+    """The alias-table rows a name of ``library`` may match. An isolated library sees only
+    Entities with a facet in it, and only those facets; every other library sees no facet of
+    an isolated one (an Entity left with none is dropped). No isolated library: ``rows``."""
+    if not isolated:
+        return rows
+    out = []
+    for r in rows:
+        facets = [f for f in r.get("facets") or [] if isinstance(f, dict)]
+        libs = lambda f: [f["library"]] if f.get("library") else list(f.get("libraries") or [])
+        if library in isolated:
+            keep = [f for f in facets if libs(f) == [library]]
+        else:
+            keep = [f for f in facets if not set(libs(f)) & set(isolated)]
+        if keep or (not facets and library not in isolated):
+            out.append(dict(r, facets=keep))
+    return out
+
+
 # ------------------------------------------------- graph settings (configured)
 #
 # Library names and audiences come from kb-graph's config/libraries.yaml and

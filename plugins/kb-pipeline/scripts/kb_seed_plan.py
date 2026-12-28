@@ -220,17 +220,24 @@ def _conflicts(ents, alias_rows):
             out.append({"kind": "alias_collision", "library": lib, "key": k,
                         "refs": sorted(refs),
                         "detail": "two proposed Entities claim one normalised name or alias"})
-    existing = {}
-    for row in alias_rows or []:
-        for n in [row.get("name")] + list(row.get("aliases") or []):
-            k = P.norm(n or "")
-            if k:
-                existing.setdefault(k, set()).add(row.get("eid"))
+    isolated = kblib.isolated_libraries()
+    by_library = {}
+
+    def existing_for(library):
+        if library not in by_library:
+            found = by_library[library] = {}
+            for row in kblib.scope_alias_rows(alias_rows or [], library, isolated):
+                for n in [row.get("name")] + list(row.get("aliases") or []):
+                    k = P.norm(n or "")
+                    if k:
+                        found.setdefault(k, set()).add(row.get("eid"))
+        return by_library[library]
+
     for (lib, ref), e in sorted(ents.items()):
         if e["facet"]:
             continue
         for n in e["names"] + e["aliases"]:
-            hit = existing.get(P.norm(n))
+            hit = existing_for(lib).get(P.norm(n))
             if hit:
                 out.append({"kind": "matches_existing", "library": lib, "refs": [ref],
                             "names": [n], "eids": sorted(x for x in hit if x),
@@ -685,15 +692,16 @@ def check_table(plan_, alias_rows):
     """``(missing, other_library_entities)``: seeded names the table does not resolve to an
     Entity with a facet in their library, and the count of Entities that have a facet in a
     library other than the plan's."""
-    idx = P.AliasIndex(alias_rows or [])
+    idx = P.AliasIndex(alias_rows or [], isolated=kblib.isolated_libraries())
     libs = set(plan_.get("libraries") or [])
     missing = []
     for e in plan_.get("entities") or []:
         if not e.get("stub"):
             continue
         for n in e["names"]:
-            eids = idx.exact(n) or set()
-            ok = any(idx.facet_in(x, e["library"]) for x in eids if x in idx.eids)
+            scoped = idx.scoped(e["library"])
+            eids = scoped.exact(n) or set()
+            ok = any(scoped.facet_in(x, e["library"]) for x in eids if x in scoped.eids)
             if not ok:
                 missing.append({"library": e["library"], "name": n, "ref": e["proposed_uid"]})
     other = sum(1 for r in alias_rows or []

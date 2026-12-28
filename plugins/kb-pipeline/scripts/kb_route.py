@@ -285,6 +285,8 @@ def cmd_move(a):
         raise Bad(f"not in batch.json: {', '.join(missing)}")
     if a.to == "next":
         return cmd_carry(a)
+    if a.keep_ops:
+        raise Bad("--keep-ops goes with --to next only")
     if a.why and not class_only(a.why):
         raise Bad("--why must be class-only: no figures, amounts, emails, links or quotes")
     moving = [i for i in ids if (rows[i].get("route") == "author") != (a.to == "author")]
@@ -387,10 +389,18 @@ def cmd_carry(a):
     ids = kblib.split_ids(a.id)
     rec = kb_wf_script._load(work / "batch.json")
     run_name = rec.get("run") or Path(a.run).name
-    m = re.match(re.escape(run_name) + r"\.(\d+)$", work.name)
+    m = re.match(re.escape(run_name) + r"\.(\d+)(?:-p\d+)?$", work.name)
     if not m:
         raise Bad(f"{work.name} is not a sub-batch <run>.<n> of {run_name}")
-    target = work.parent / f"{run_name}.{int(m.group(1)) + 1}"
+    keep = bool(a.keep_ops)
+    if keep:        # a size split: a part of its own, so nothing in it is authored again
+        base = work.name.split("-p")[0] if re.search(r"-p\d+$", work.name) else work.name
+        k = 2
+        while (work.parent / f"{base}-p{k}" / "batch.json").exists():
+            k += 1
+        target = work.parent / f"{base}-p{k}"
+    else:
+        target = work.parent / f"{run_name}.{int(m.group(1)) + 1}"
     rows = {r["id"]: r for r in rec.get("items") or []}
     missing = [i for i in ids if i not in rows]
     if missing:
@@ -437,7 +447,19 @@ def cmd_carry(a):
     superseded = {}
     for i in moving:
         row = rows[i]
-        superseded[i] = None if promoted else _supersede(work, i)
+        if keep:                    # the authored file moves with its item
+            src_ops = _staging(work, i)
+            if src_ops.is_file():
+                dst = _staging(target, i)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src_ops), str(dst))
+            report = work / "validate" / f"{i}.json"
+            if report.is_file():
+                (target / "validate").mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(report, target / "validate" / report.name)
+            superseded[i] = None
+        else:
+            superseded[i] = None if promoted else _supersede(work, i)
         prev = row.get("route")
         row["route"], row["status"] = "deferred", "deferred"
         row["carried_to"] = target.name
@@ -476,6 +498,8 @@ def cmd_carry(a):
                 "workflow_run_ids": {"triage": None, "identity": [], "author": [],
                                      "gate": None},
                 "history": []}
+    if keep and rec.get("link_only_to_attach"):
+        trec["link_only_to_attach"] = True
     packs = target / "packs"
     mapped, pending, copied = [], [], []
     for i in moving:
@@ -553,7 +577,8 @@ def cmd_carry(a):
         {"at": _now(), "by": "kb_route.py", "stage": trec.get("stage"),
          "note": f"carried {', '.join(moving)} from {work.name} with their triage, "
                  f"identities and plan edits"
-                 + ("" if promoted else f"; stage only after {work.name} promotes")})
+                 + ("; ops files kept (size split)" if keep else
+                    "" if promoted else f"; stage only after {work.name} promotes")})
     kblib.write_json(target / "manifest.json", tman)
     kblib.write_json(target / "triaged.json", ttri)
     kblib.write_json(target / "identities.json", tid)
@@ -581,12 +606,14 @@ def cmd_carry(a):
                "superseded": {i: v for i, v in superseded.items() if v},
                "copied": sorted(set(copied)),
                "source_promoted": promoted,
-               "wait_for": None if promoted else work.name,
+               "wait_for": None if promoted or keep else work.name,
                "mapped_refs": mapped, "pending_refs": pending,
                "new_entities": [{"proposed_uid": o.get("proposed_uid"), "owner": o.get("owner")}
                                 for o in t_new.get("owners") or []],
-               "new_groups": [{"gid": g["gid"], "items": g["items"]} for g in new_groups],
-               "source": {"reauthor": [] if promoted else
+               "new_groups": [] if keep else
+                             [{"gid": g["gid"], "items": g["items"]} for g in new_groups],
+               "kept_ops": keep,
+               "source": {"reauthor": [] if promoted or keep else
                           _reauthor(work, rows, moving, src_old, src_new),
                           "restage": bool(rec.get("write_batch_id")) and not promoted},
                "registered_in_run": run_rec is not None,
@@ -796,6 +823,10 @@ def _parser():
     m.add_argument("--to", required=True, choices=["author", "drop", "next"])
     m.add_argument("--why", help="class-only drop reason (move --to drop); with --to next, "
                                  "a note on both rows")
+    m.add_argument("--keep-ops", action="store_true",
+                   help="with --to next: split an authored sub-batch that is too big for one "
+                        "write batch. The items and their ops files move to <sub-batch>-p<k>, "
+                        "with nothing to author again (assemble's split summary names them)")
     m.add_argument("--kb")
     pt = sub.add_parser("partition", help="Parallel mode: cut a wave's items into parallel lanes")
     pt.add_argument("--manifest", required=True)

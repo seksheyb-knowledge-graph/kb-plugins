@@ -95,6 +95,7 @@ DEFAULTS = {
         "hard_ceiling": 64,
         "effort": "medium",
         "script_limit_bytes": 470000,
+        "max_write_ops": 400,
     },
     "cost": {
         # measured USD per agent (wave 4.2, 1,243 agents); refresh from kb_ingest_cost.py.

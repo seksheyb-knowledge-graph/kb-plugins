@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 kb_fix_mechanical.py — coordinator-only mechanical repairs of a sub-batch's staged
-ops files, no content change (proposal D4).
+ops files, no content change (proposal D4; a field the library forbids is dropped).
 
     kb_fix_mechanical.py fix         --work <W>
     kb_fix_mechanical.py fill-titles --work <W> --from <author task output> [...]
@@ -19,6 +19,8 @@ ops files, no content change (proposal D4).
 3. An ``update_atom`` ``patch.sections`` given as ``[[heading, text]]`` becomes a map.
 4. A section text that holds a ``## Heading`` line is split there: the tail becomes
    (or is appended to) that heading's own section.
+5. A field the library manifest's ``forbidden_fields`` lists is removed from a create's
+   ``fields`` or an update's ``patch.fields`` (the write layer would refuse it).
 
 ``fill-titles``: a ``create_atom`` with no ``fields.title`` gets the title the SAME
 author reported for that ref in its return (``manifests[].atoms[]`` with ``op:
@@ -103,6 +105,36 @@ def _walk_sources(node, fn):
     return hit
 
 
+# ------------------------------------------------------------- forbidden fields
+
+def _forbidden(library, cache):
+    """The library manifest's ``forbidden_fields`` (empty when no manifest is served)."""
+    if library not in cache:
+        try:
+            cache[library] = list(kblib.load_manifest(library).get("forbidden_fields") or [])
+        except Exception:          # no manifest served: drop nothing
+            cache[library] = []
+    return cache[library]
+
+
+def _drop_forbidden(op, banned):
+    """Remove the fields ``banned`` names from a create's ``fields`` or an update's
+    ``patch.fields`` (``provenance`` also covers ``provenance_*``). Returns their names."""
+    if op.get("op") == "create_atom":
+        f = op.get("fields")
+    elif op.get("op") == "update_atom" and isinstance(op.get("patch"), dict):
+        f = op["patch"].get("fields")
+    else:
+        return []
+    if not isinstance(f, dict):
+        return []
+    gone = [k for k in f
+            if ("provenance" if k.startswith("provenance_") else k) in banned]
+    for k in gone:
+        del f[k]
+    return gone
+
+
 # -------------------------------------------------------------------- sections
 
 def _split_map(secs):
@@ -161,7 +193,7 @@ def fix(work):
     if not files:
         return kblib.EXIT_VACUOUS, {"error": "no staging files", "changes": []}
     libs = list(kblib.libraries())
-    cache, changes = {}, []
+    cache, banned_cache, changes = {}, {}, []
     for it, path in files.items():
         d = T.read_ops_file(path)
         file_lib = d.get("library") or kblib.library_of(d.get("raw_path") or "", libs)
@@ -174,6 +206,10 @@ def fix(work):
             def fn(x, lib=lib, base=base):
                 return norm_source(x, lib, libs, base)
 
+            gone = _drop_forbidden(o, _forbidden(lib, banned_cache)) if lib else []
+            if gone:
+                ch = True
+                changes.append([it, k, f"dropped forbidden fields {', '.join(sorted(gone))}"])
             if _walk_sources(o, fn):
                 ch = True
                 changes.append([it, k, "sources"])

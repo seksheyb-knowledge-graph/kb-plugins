@@ -41,7 +41,7 @@ the ops:
   (``state_proposals``) and counted in the summary: kb-ingest's Checkpoint 2 shows
   each one to the operator and never auto-promotes a batch that carries one.
 
-Everything else the contract decides (categories, dates, floors, which categories carry a status or stages, revs) is the write layer's:
+Everything else the contract decides (categories, dates, which categories carry a status or stages, revs) is the write layer's:
 ``kb_batch.py validate`` stages the whole batch and its report is authoritative.
 ``--no-remote`` and ``--backend`` are accepted and ignored, so existing command lines
 keep working.
@@ -79,7 +79,10 @@ manifest's ``enums`` or a per-category enum field on a category it is not define
 (``bad_enum``; ``decay``/``teachable`` there warn), and a ``sources`` entry the manifest's
 ``sources_rule`` refuses (``bad_source``), and a ``create_atom`` missing or leaving empty a field
 the manifest's ``required_fields`` / ``category_extras.<cat>.required_fields`` names
-(``missing_required_field``; write-layer-owned fields and ``category`` are skipped). Local, every contract: an edit / remediate /
+(``missing_required_field``; write-layer-owned fields and ``category`` are skipped;
+``aliases_required_categories`` counts too), a ``create_atom`` under a section floor or
+without a ``required_sections`` heading (``missing_required_section``), and a field the
+manifest's ``forbidden_fields`` lists (``forbidden_field``). Local, every contract: an edit / remediate /
 resolve file may leave out every envelope key but ``library``, ``reason`` and ``ops``
 (``with_envelope_defaults``); ``remove_edge`` / ``update_edge`` take the edge ``id``
 (``edge_id`` accepted) and never ``from``/``to`` (``edge_by_id``); retire last: an edge op
@@ -1715,6 +1718,9 @@ def v2_checks(data, vocab, ctx, writer="author", source=None, restrictiveness=No
     _check_v2_fields(ops, vocab, ctx, writer, file_doc, source, viol, warn)
     check_field_values(ops, getattr(vocab, "manifest", None), ctx, viol, warn)
     check_required_fields(ops, getattr(vocab, "manifest", None), viol)
+    check_required_sections(ops, getattr(vocab, "manifest", None), viol)
+    check_forbidden_fields(ops, getattr(vocab, "manifest", None), viol)
+    check_isolated_refs(ops, getattr(vocab, "manifest", None), ctx, viol)
     check_brief_fields(ops, writer, viol)
     _check_events(ops, vocab, ctx, writer, source_dated, viol, warn)
     _check_counts(vocab, ctx, edges, warn)
@@ -1900,13 +1906,15 @@ def check_required_fields(ops, manifest, viol):
     if not isinstance(base, list):
         return
     extras = m.get("category_extras") if isinstance(m.get("category_extras"), dict) else {}
+    aliased = m.get("aliases_required_categories") or []
     for i, op in enumerate(ops):
         if not isinstance(op, dict) or op.get("op") != "create_atom":
             continue
         f = _fields_of(op) or {}
         cat = op.get("category")
         extra = extras.get(cat) if isinstance(extras.get(cat), dict) else {}
-        need = list(dict.fromkeys(list(base) + list(extra.get("required_fields") or [])))
+        need = list(dict.fromkeys(list(base) + list(extra.get("required_fields") or [])
+                                  + (["aliases"] if cat in aliased else [])))
         for fld in need:
             if fld in NOT_REQUIRED_IN_FIELDS:
                 continue
@@ -1916,6 +1924,90 @@ def check_required_fields(ops, manifest, viol):
                                f"create_atom: fields.{fld} is required by the "
                                f"{m.get('library') or 'library'} contract"
                                + (f" for {cat}" if cat else "") + " and is missing or empty", i))
+
+
+def _heading_key(h):
+    return kbapi.bare_heading(h).casefold()
+
+
+def _heading_matches(heading, wanted):
+    """As the write layer matches: bare heading, any case; a trailing parenthetical is a
+    qualifier (``Solution (inferred)`` also satisfies ``Solution``)."""
+    w, have = _heading_key(wanted), _heading_key(heading)
+    return have == w or re.sub(r"\s*\(.*\)\s*$", "", have).strip() == w
+
+
+def _section_pairs(secs):
+    if isinstance(secs, dict):
+        return list(secs.items())
+    return [tuple(p) for p in secs or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+
+
+def check_required_sections(ops, manifest, viol):
+    """Section parity: a ``create_atom`` must meet the category's section floors (one heading
+    of each ``floors.<category>`` group) and hold every
+    ``category_extras.<category>.required_sections`` heading with text in it
+    (``missing_required_section``). The write layer refuses either at validate. Only
+    ``create_atom`` is checked: an update is judged on the merged atom."""
+    m = manifest if isinstance(manifest, dict) else {}
+    floors = m.get("floors") if isinstance(m.get("floors"), dict) else {}
+    extras = m.get("category_extras") if isinstance(m.get("category_extras"), dict) else {}
+    lib = m.get("library") or "library"
+    for i, op in enumerate(ops):
+        if not isinstance(op, dict) or op.get("op") != "create_atom":
+            continue
+        cat = op.get("category")
+        if not isinstance(cat, str):
+            continue
+        secs = _section_pairs(op.get("sections"))
+        for group in floors.get(cat) or []:
+            if not any(_heading_matches(h, g) for g in group for h, _ in secs):
+                viol.append(_w("missing_required_section",
+                               f"create_atom: the {lib} contract needs one of the sections "
+                               f"{', '.join(map(repr, group))} on a {cat}", i))
+        extra = extras.get(cat) if isinstance(extras.get(cat), dict) else {}
+        for want in extra.get("required_sections") or []:
+            hit = next((t for h, t in secs if _heading_matches(h, want)), None)
+            if not str(hit or "").strip():
+                viol.append(_w("missing_required_section",
+                               f"create_atom: the section {want!r} is required on a {cat} "
+                               f"({lib} contract) and is missing or empty", i))
+
+
+def check_isolated_refs(ops, manifest, ctx, viol):
+    """In an isolated library a ``create_atom`` ref that is already an atom's uid (from the
+    pack's atom index; the same name may live in another library) fails ``path_collision``
+    at validate (``ref_taken``): the ref ends ``-<library>`` instead."""
+    m = manifest if isinstance(manifest, dict) else {}
+    rules = m.get("edge_rules")
+    if not (isinstance(rules, dict) and rules.get("isolated") is True):
+        return
+    for i, op in enumerate(ops):
+        if isinstance(op, dict) and op.get("op") == "create_atom" \
+                and op.get("ref") in ctx.index:
+            viol.append(_w("ref_taken",
+                           f"create_atom: ref {op['ref']!r} is already an atom's uid; end it "
+                           f"-{m.get('library') or 'library'} (and use that ref in every op "
+                           "that points at it)", i))
+
+
+def check_forbidden_fields(ops, manifest, viol):
+    """A field the manifest's ``forbidden_fields`` lists (lattice: ``tier``, ``provenance``,
+    ``base_confidence``) on a ``create_atom`` or an ``update_atom`` patch
+    (``forbidden_field``; ``provenance`` also covers its flattened ``provenance_*``)."""
+    m = manifest if isinstance(manifest, dict) else {}
+    banned = m.get("forbidden_fields")
+    if not isinstance(banned, list) or not banned:
+        return
+    for i, op in enumerate(ops):
+        if not isinstance(op, dict):
+            continue
+        for fld, val in (_fields_of(op) or {}).items():
+            name = "provenance" if fld.startswith("provenance_") else fld
+            if name in banned and val is not None:
+                viol.append(_w("forbidden_field",
+                               f"{op.get('op')}: fields.{fld} is forbidden in "
+                               f"{m.get('library') or 'this library'}: leave it out", i))
 
 
 BRIEF_PREFIXES = ("suggested_move_", "task_prompt_")

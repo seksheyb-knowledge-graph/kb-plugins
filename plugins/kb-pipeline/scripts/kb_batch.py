@@ -118,6 +118,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import kblib  # noqa: E402
 import kbapi  # noqa: E402
+import kb_tuning  # noqa: E402
 import kb_validate_ops as V  # noqa: E402
 
 ATTACH_FILE = "attach-ops.json"
@@ -457,6 +458,97 @@ def _on_write_layer(rec):
 def _is_promoted(rec):
     return rec.get("stage") in DONE_STAGES or \
         (rec.get("promote") or {}).get("status") == "promoted"
+
+
+# -------------------------------------------------------------------- size split
+
+def _ref_slug(v):
+    """The slug of ``kb:<category>/<slug>`` or ``ent:<kind>/<slug>``, else None."""
+    if isinstance(v, str) and v.startswith(("kb:", "ent:")) and "/" in v:
+        return v.split("/", 1)[1]
+    return None
+
+
+def split_parts(all_ops, owners, attach_ops, attach_owners, limit):
+    """Item ids in parts of at most ``limit`` write ops, each part independent of the
+    others so it can be staged, validated and promoted as its own batch. Items stay
+    together when one points at a ref another creates (attach-pass ops included), when
+    two revise one atom (an ``expected_rev`` chain), when one retires an atom another
+    touches, or when one attaches a facet to the Entity another's create makes. A set
+    of tied items larger than ``limit`` is a part of its own. Returns
+    ``[{items, ops}]`` in item order; the dedupe ops count in the first part."""
+    items = _uniq(o for o in owners if o != DEDUPE_ITEM)
+    parent = {i: i for i in items}
+    for i in attach_owners:
+        parent.setdefault(i, i)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    pairs = [(op, o) for op, o in zip(list(all_ops) + list(attach_ops),
+                                      list(owners) + list(attach_owners))
+             if isinstance(op, dict) and o != DEDUPE_ITEM]
+    creator, by_slug = {}, {}
+    for op, o in pairs:
+        if op.get("op") == "create_atom" and isinstance(op.get("ref"), str):
+            creator.setdefault(op["ref"], o)
+            by_slug.setdefault(_ref_slug(op["ref"]), o)
+    revises, retired, touched = {}, set(), {}
+    for op, o in pairs:
+        values = []
+        for v in op.values():
+            values.extend(v if isinstance(v, list) else [v])
+        for v in values:
+            if isinstance(v, str):
+                if v in creator:
+                    union(creator[v], o)
+                touched.setdefault(v, []).append(o)
+        if op.get("expected_rev") is not None and isinstance(op.get("uid"), str):
+            revises.setdefault(op["uid"], []).append(o)
+        if op.get("op") == "retire_atom" and isinstance(op.get("uid"), str):
+            retired.add(op["uid"])
+        if op.get("op") == "attach_facet" and _ref_slug(op.get("eid")) in by_slug:
+            union(by_slug[_ref_slug(op["eid"])], o)
+    for group in list(revises.values()) + [touched.get(u, []) for u in retired]:
+        for o in group[1:]:
+            union(group[0], o)
+
+    count = {}
+    for o in owners:
+        if o != DEDUPE_ITEM:
+            count[o] = count.get(o, 0) + 1
+    tied = {}
+    for i in sorted(parent, key=lambda x: _item_key(Path(x + OPS_SUFFIX))):
+        tied.setdefault(find(i), []).append(i)
+    parts = []
+    spare = sum(1 for o in owners if o == DEDUPE_ITEM)
+    for group in tied.values():
+        n = sum(count.get(i, 0) for i in group)
+        home = next((p for p in parts if p["ops"] + n <= limit), None)
+        if home is None:
+            home = {"items": [], "ops": 0 if parts else spare}
+            parts.append(home)
+        home["items"] += group
+        home["ops"] += n
+    return parts
+
+
+def _write_limit(ctx, rec):
+    """The op limit of one write batch for an ingest sub-batch, else 0 (no limit: only a
+    sub-batch with authored items can be split)."""
+    if not any(isinstance(r, dict) and r.get("route") == "author"
+               for r in rec.get("items") or []):
+        return 0
+    flag = getattr(ctx.args, "max_ops", None)
+    return int(flag if flag is not None else kb_tuning.concurrency()["max_write_ops"])
 
 
 # -------------------------------------------------------------------- assemble
@@ -1059,14 +1151,20 @@ def cmd_assemble(ctx):
         row["status"] = r["status"]
     ctx.items_touched = True
 
-    failed = bool(file_errors or ref_errors or rev_chain)
+    limit = _write_limit(ctx, rec)
+    split = None
+    if limit and len(all_ops) > limit:
+        parts = split_parts(all_ops, owners, attach_ops, attach_owners, limit)
+        if len(parts) > 1:                       # one tied set cannot be cut
+            split = {"ops": len(all_ops), "max_ops": limit, "parts": parts}
+    failed = bool(file_errors or ref_errors or rev_chain or split)
     prev_validate = rec.get("validate") if isinstance(rec.get("validate"), dict) else None
     rec.update(stage="assemble-failed" if failed else "assembled", write_batch_id=None,
                ops_count=len(all_ops), ops_sha256=sha, ref_errors=ref_errors,
                rev_chain=rev_chain, group_chains=group_chains, reauthor=reauthor,
                file_errors=file_errors, possible_duplicates=possible_duplicates,
                near_duplicates=near, type_proposals=proposals,
-               link_only_routed=routed, promote=None,
+               link_only_routed=routed, promote=None, split=split,
                validate=None if prev_validate is None else
                {"ok": None, "report": None, "attempts": prev_validate.get("attempts", 0),
                 "checked": None, "failing_items": []})
@@ -1077,6 +1175,12 @@ def cmd_assemble(ctx):
                "reauthor": reauthor, "possible_duplicates": len(possible_duplicates),
                "near_duplicates": len(near), "type_proposals": len(proposals),
                "link_only_routed": len(routed)}
+    if split:
+        summary["split"] = split
+    elif limit and len(all_ops) > limit:
+        summary["over_limit"] = {"ops": len(all_ops), "max_ops": limit,
+                                 "note": "the items are tied together and cannot be split; "
+                                         "validate may time out"}
     if discarded:
         summary["discarded"] = discarded
     if near_skipped:
@@ -1585,6 +1689,9 @@ def _parser():
         if name == "assemble":
             p.add_argument("--extra", action="append", default=[],
                            help="another ops file to join after the staging items")
+            p.add_argument("--max-ops", type=int,
+                           help="ops one write batch may hold before assemble asks for a "
+                                "split (default concurrency.max_write_ops, 400; 0 = no limit)")
             p.add_argument("--link-only-to-attach", action="store_true",
                            help="send an item's link_document on an atom it does nothing else to "
                                 "(and does not create) to the attach pass, with or without "

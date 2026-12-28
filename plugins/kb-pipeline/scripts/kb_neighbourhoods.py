@@ -280,7 +280,9 @@ class Shared:
 class PackBuilder:
     """One note's pack; ``shared`` carries the caches between notes. Its counters are its own."""
 
-    def __init__(self, client, table, shared=None):
+    def __init__(self, client, table, shared=None, isolated=()):
+        self.isolated = set(isolated)
+        self.scope = "all"                  # set per note by candidates()
         self.client = client
         self.table = table
         self.shared = shared or Shared(table)
@@ -333,6 +335,13 @@ class PackBuilder:
 
     def candidates(self, library, queries):
         found = {}
+        if library in self.isolated:        # an isolated library matches only itself
+            self.scope = [library]
+        elif self.isolated:
+            self.scope = [l for l in kblib.libraries() if l not in self.isolated]
+        scopes = [([library], library)]
+        if library not in self.isolated:
+            scopes.append((self.scope, "all"))
 
         def add(summary, eid, why, snippet=None):
             if summary.get("retired"):
@@ -348,7 +357,7 @@ class PackBuilder:
             if why not in c["why"]:
                 c["why"].append(why)
 
-        for scope, label in (([library], library), ("all", "all")):
+        for scope, label in scopes:
             for q in queries:
                 for hit in self._search(q, scope, "atom"):
                     # API v1 atom hits carry the summary (no snippet) and no eid (A38)
@@ -356,7 +365,10 @@ class PackBuilder:
                         hit.get("snippet") or hit.get("summary"))
                 for ent in self._search(q, scope, "entity"):
                     for f in self._entity_facets(ent["eid"]):
-                        if scope != "all" and library not in (f.get("libraries") or []):
+                        libs = f.get("libraries") or []
+                        if label != "all" and library not in libs:
+                            continue
+                        if label == "all" and set(libs) & self.isolated:
                             continue
                         add(f, ent["eid"], f"entity search {q[:40]!r} in {label}")
         return list(found.values())[:MAX_CANDIDATES]
@@ -364,20 +376,21 @@ class PackBuilder:
     def aliases(self, names):
         out = []
         for n in names[:MAX_ALIAS_NAMES]:
-            if n in self.shared.alias:
+            key = (n, str(self.scope))
+            if key in self.shared.alias:
                 self.shared.hits += 1
-                rows = self.shared.alias[n]
+                rows = self.shared.alias[key]
             else:
                 if self._dead():
                     break
                 try:
-                    rows = self.client.resolve_alias(n, libraries="all")
+                    rows = self.client.resolve_alias(n, libraries=self.scope)
                 except (kbapi.KbapiError, NotImplementedError) as e:
                     self._note(e)
                     self.errors.append({"call": "resolve_alias", "name": n,
                                         "error": str(e)[:200]})
                     continue
-                self.shared.alias[n] = rows
+                self.shared.alias[key] = rows
             for r in rows or []:
                 out.append(dict(r, name=n))
         return out
@@ -385,14 +398,15 @@ class PackBuilder:
     def neighbours(self, uids):
         out, seen = [], set()
         for uid in uids[:TOP_FOR_NEIGHBOURS]:
-            if uid in self.shared.neigh:
+            key = (uid, str(self.scope))
+            if key in self.shared.neigh:
                 self.shared.hits += 1
-                rows = self.shared.neigh[uid]
+                rows = self.shared.neigh[key]
             else:
                 if self._dead():
                     break
                 try:
-                    rows = self.client.neighbours(uid, direction="both", libraries="all")
+                    rows = self.client.neighbours(uid, direction="both", libraries=self.scope)
                 except kbapi.NotFound:
                     continue
                 except (kbapi.KbapiError, NotImplementedError) as e:
@@ -400,7 +414,7 @@ class PackBuilder:
                     self.errors.append({"call": "neighbours", "uid": uid,
                                         "error": str(e)[:200]})
                     continue
-                self.shared.neigh[uid] = rows
+                self.shared.neigh[key] = rows
             for r in rows or []:
                 a = r.get("atom") or {}
                 if not a.get("uid") or a.get("retired"):
@@ -461,6 +475,7 @@ def run(args, client):
     kblib.write_json(index_path, {"atoms": atom_index, "rows": len(atom_index),
                                   "error": index_error})
 
+    isolated = kblib.isolated_libraries(manifests=manifests)
     shared = Shared(table)
     items = list(work.get("new") or []) + list(work.get("changed") or [])
     used = {it.get("id") for it in items if it.get("id")}
@@ -475,7 +490,7 @@ def run(args, client):
     known = kblib.libraries()
 
     def build(item):
-        pb = PackBuilder(client, table, shared)
+        pb = PackBuilder(client, table, shared, isolated)
         read_errors = []
         lib = item.get("library") or kblib.library_of(item["raw_path"])
         toks = filename_tokens(item["raw_path"], stopwords(manifests.get(lib)))
@@ -491,7 +506,7 @@ def run(args, client):
             queries.append(head[:HEAD_QUERY_CHARS])
         cands = pb.candidates(lib, queries) if lib in known else []
         blob = (" ".join(toks) + " " + head).lower()
-        names = alias_names_in(blob, table)
+        names = alias_names_in(blob, kblib.scope_alias_rows(table, lib, isolated))
         if len(toks) > 1:
             names.append(" ".join(toks))
         pack = {"id": item["id"], "raw_path": item["raw_path"], "library": lib,

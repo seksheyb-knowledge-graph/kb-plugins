@@ -33,7 +33,8 @@ author-items
     item's ``planEdits`` in ``batch.json``. Then run ``kb_author_groups.py``.
 
 author
-    Members come from ``groups.json`` (written from author-items.json). ``--only``
+    Members come from ``groups.json`` (written from author-items.json), each refreshed with
+    the current ``batch.json`` ``planEdits``, ``identities.json`` and ``owners.json``. ``--only``
     keeps the groups holding those items; ``--retry`` is ``{item id: {manifest,
     violations}}`` and sets each named item's ``retry``.
 
@@ -77,7 +78,8 @@ save (#60)
     (``{identities}``: ``kb_identity_prepass.py merge --results``; pass ``--out`` for
     the retry pass's file), ``gate`` → ``<work>/gatekeeper.json`` (``{verdicts,
     sampled, skipped, unreturned}``: ``kb_fixpass.py build``). ``--from`` is a JSON
-    array of rows, the stage's return object, either wrapped as ``{"results": …}``,
+    array of rows, the stage's return object, either wrapped as ``{"results": …}`` or
+    ``{"result": …}`` (the Workflow tool's task output),
     or a file (a task log) whose last such JSON value is used. Every row must carry
     its schema's required keys (triage: ``item.id`` and TriageSchema's required keys;
     identity: ``name``, ``library``, ``resolution``; gate: ``ref_or_uid``,
@@ -404,6 +406,7 @@ def identity_args(a, kb):
         if fam and _FAMILY_USED[it["id"]]:       # the key the template builds (#57)
             excerpts[f"{lib}--{family_slug(fam, lib)}"] = path
     return {"kb": str(kb), "libraries": list(kblib.libraries()),
+            "isolatedLibraries": sorted(kblib.isolated_libraries()),
             "mcpServer": _mcp_server(a),
             "effort": kb_tuning.effort(a.effort),
             "aliasTable": str(work / "packs" / "alias-table.json"), "excerpts": excerpts,
@@ -462,8 +465,47 @@ def author_items(a, kb):
     return out
 
 
+def _current_members(work):
+    """``member -> member`` with what may have changed since ``groups.json`` was written:
+    ``planEdits`` from ``batch.json`` (an operator's words for a fix round), and the
+    identity rows and ``creates`` / ``pointsAt`` from ``identities.json`` / ``owners.json``.
+    ``groups.json`` is never regenerated, so without this those edits never reach the
+    author. The row's list replaces the member's, so a changed or removed edit takes effect;
+    the group planner's own hub notes (``HUB ...``) are kept."""
+    work = Path(work)
+
+    def opt(name):
+        p = work / name
+        return _load(p) if p.is_file() else None
+
+    rec, ident, owners = opt("batch.json"), opt("identities.json"), opt("owners.json")
+    rows = {r.get("id"): r for r in (rec or {}).get("items") or [] if isinstance(r, dict)}
+
+    def refresh(m):
+        m = dict(m)
+        row = rows.get(m["id"])
+        if row is not None:
+            now = list(row.get("planEdits") or [])
+            hubs = [e for e in m.get("planEdits") or []
+                    if str(e).startswith("HUB ") and e not in now]
+            m["planEdits"] = now + hubs
+        if ident is not None:
+            ents = m.get("entities") or []
+            now = [r for r in ident.get("identities") or []
+                   if r.get("library") == m.get("library") and r.get("name") in ents]
+            if now:
+                m["identities"] = now
+        if owners is not None:
+            own = (owners.get("items") or {}).get(m["id"]) or {}
+            m["creates"], m["pointsAt"] = own.get("creates", []), own.get("pointsAt", [])
+        return m
+
+    return refresh
+
+
 def author_args(a, kb):
     work = Path(a.work)
+    refresh = _current_members(work)
     groups = _load(work / "groups.json").get("groups") or []
     only = set(kblib.split_ids(a.only)) if a.only else None
     retry = _load(Path(a.retry)) if a.retry else {}
@@ -471,10 +513,11 @@ def author_args(a, kb):
     for g in groups:
         if only and not (set(g.get("items") or []) & only):
             continue
-        g = dict(g, members=[dict(m, retry=retry.get(m["id"]) or m.get("retry"))
+        g = dict(g, members=[dict(refresh(m), retry=retry.get(m["id"]) or m.get("retry"))
                              for m in g.get("members") or []])
         keep.append(normalise_group(g))
     return {"kb": str(kb), "batchId": work.name, "workDir": str(work),
+            "isolatedLibraries": sorted(kblib.isolated_libraries()),
             "mcpServer": _mcp_server(a),
             "effort": kb_tuning.effort(a.effort),
             "scriptsDir": str(SCRIPTS_DIR),
@@ -813,8 +856,17 @@ def _stage_return(stage, v):
     """``(rows, extra)`` when ``v`` is a return of ``stage`` (a JSON array of rows, the
     stage's own object, or either wrapped as ``{"results": …}``), else None."""
     for _ in range(3):
-        if isinstance(v, dict) and "results" in v and SAVE_LIST[stage] not in v:
-            v = v["results"]
+        if isinstance(v, dict) and SAVE_LIST[stage] not in v:
+            # "result": the Workflow tool's task output wraps the script's return
+            for key in ("results", "result"):
+                if key in v:
+                    v = v[key]
+                    break
+        if isinstance(v, str) and v.lstrip()[:1] in ("{", "["):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                return None
     if isinstance(v, list):
         return v, {}
     if isinstance(v, dict) and isinstance(v.get(SAVE_LIST[stage]), list):

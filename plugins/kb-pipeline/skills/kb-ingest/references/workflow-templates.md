@@ -165,7 +165,8 @@ const excerptsFor = (b) => {
 const identityPrompt = (b, names) => `${GUARD}
 
 Resolve each numbered name to a knowledge-graph Entity under the identity test of the library given. Every name gets its own verdict. Before any no-atom verdict (filename-only, prospect, social-proof, non-entity), grep the WHOLE raw note of each item for the name: extracted decks often run in reverse order and the addressee can sit deep in the file. A name carrying a "cache-reask:" note is judged afresh. Return ONLY the IdentityBatchSchema JSON: exactly one row per name, "name" copied verbatim.
-${lines({ mcp_server: A.mcpServer, library: b.library, alias_table: A.aliasTable, contract_excerpts: excerptsFor(b) })}
+${lines({ mcp_server: A.mcpServer, library: b.library, alias_table: A.aliasTable, contract_excerpts: excerptsFor(b),
+          isolated_library: (A.isolatedLibraries || []).includes(b.library) ? `${b.library} is isolated: it shares no Entity with another library. Count only Entities with a facet in it, search only it, and answer "new" for a name known only elsewhere` : undefined })}
 
 Names:
 ${names.map((n, i) => `${i + 1}. ${JSON.stringify(n)}`).join('\n')}`
@@ -241,6 +242,7 @@ ${lines({
   raw_note_abs_path: item.absPath, raw_path: item.rawPath, doc_id: item.docId, library: item.library,
   contract_excerpt: item.excerptPath, neighbourhood_pack: item.packPath,
   ops_file_to_write: item.opsPath,
+  isolated_library: (A.isolatedLibraries || []).includes(item.library) ? `${item.library} is isolated: search and link only inside it, never attach a facet to another library's Entity, and end every create_atom ref -${item.library}` : undefined,
   identities_for_this_item: item.identities,
   operator_plan_edits: item.planEdits && item.planEdits.length ? item.planEdits : undefined,
   hard_excluded_classes_to_redact: item.excludedClasses && item.excludedClasses.length ? item.excludedClasses : undefined,
